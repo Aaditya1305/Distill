@@ -4,7 +4,7 @@ import fcntl
 import typer
 from rich.console import Console
 
-from distill import config, sched, store, tasks, train
+from distill import config, evals, sched, store, tasks, train
 
 out = Console()
 
@@ -41,10 +41,18 @@ def _train(cfg, task, force, auto) -> None:
     try:
         if auto:
             ok, why = sched.due(db, cfg)
-            if not ok:
+            if ok:
+                train.auto(db, cfg)
+            else:
                 print(f"not training: {why}")
-                return
-            train.auto(db, cfg)
+            # test every untested run, including ones a crash or earlier error left behind
+            todo = evals.pending(db)
+            if todo and (ok or sched.free(cfg)[0]):
+                for tid in todo:
+                    try:
+                        evals.evaluate(db, cfg, tid)
+                    except (RuntimeError, OSError, ValueError) as e:  # one bad task shouldn't stop the rest
+                        print(f"eval failed for task {tid}: {e}")
             return
         tasks.group(db, cfg.holdout_fraction)
         if task:
@@ -60,7 +68,8 @@ def _train(cfg, task, force, auto) -> None:
             ids = [t["id"] for t in train.trainable(db)]
         try:
             for tid in ids:
-                train.run(db, cfg, tid, force=force, log=out.print)
+                if train.run(db, cfg, tid, force=force, log=out.print):
+                    evals.evaluate(db, cfg, tid, log=out.print)
         except RuntimeError as e:
             out.print(f"[red]{e}[/red]")
             raise typer.Exit(1) from None

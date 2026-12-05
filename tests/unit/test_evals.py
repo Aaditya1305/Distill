@@ -1,0 +1,271 @@
+import json
+
+import numpy as np
+import pytest
+from typer.testing import CliRunner
+
+from distill import checks, config, evals, notify, store, tasks
+from distill.cli import app
+from distill.evals import Scores
+
+R = config.Ready()  # match 0.50, format 0.98, runs_ok_delta 0.05
+OK = {"n": 30, "match": 0.50, "base": 0.49, "fmt": 0.98}
+
+
+def test_gate_passes_at_the_thresholds():
+    assert evals.gate(Scores(**OK), R) == []
+    # a messy teacher lowers the format bar to its own rate
+    assert evals.gate(Scores(**{**OK, "fmt": 0.90, "teacher_fmt": 0.90}), R) == []
+    assert evals.gate(Scores(**OK, runs_ok=0.85, teacher_runs_ok=0.90), R) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"n": 29}, "holdout"),
+        ({"match": 0.499, "base": 0.40}, "match"),
+        ({"base": 0.50}, "untrained"),  # equal to the base model isn't better
+        ({"fmt": 0.979}, "format"),
+        ({"fmt": 0.899, "teacher_fmt": 0.90}, "format"),
+        ({"runs_ok": 0.849, "teacher_runs_ok": 0.90}, "code"),
+    ],
+)
+def test_gate_fails_just_past_each_threshold(change, reason):
+    why = evals.gate(Scores(**{**OK, **change}), R)
+    assert len(why) == 1 and reason in why[0]
+
+
+@pytest.mark.parametrize(
+    ("s", "ok"),
+    [
+        ("Fix crash on empty input", True),
+        ("Fix crash on empty input\n\nLonger body here.", True),
+        ("x" * 73, False),
+        ("**feat**: add thing", False),
+        ("# Summary", False),
+        ("", False),
+    ],
+)
+def test_commit_message_format(s, ok):
+    assert checks.valid("commit-message", s, []) is ok
+
+
+def test_generic_format_follows_teacher_shape():
+    teacher = ['{"title": "Fix login"}', '{"title": "Add tests"}']
+    assert checks.valid("cluster-1", '{"title": "Rename util"}', teacher)
+    assert not checks.valid("cluster-1", '{"name": "x"}', teacher)
+    assert not checks.valid("cluster-1", "Rename util", teacher)
+    one_line = ["red, green, blue", "cat, dog, bird"]
+    assert checks.valid("cluster-2", "one, two, three", one_line)
+    assert not checks.valid("cluster-2", "one,\ntwo", one_line)
+    assert not checks.valid("cluster-2", "x" * 200, one_line)
+
+
+def test_parses():
+    assert checks.parses("```python\ndef f():\n    return 1\n```")
+    assert not checks.parses("```python\ndef f(:\n```")
+    assert checks.parses("x = 1")
+
+
+class Tok:
+    def encode(self, text, add_special_tokens=False):
+        return text.split(" ")
+
+    def decode(self, ids):
+        return " ".join(ids)
+
+
+def emb(texts):
+    # same text -> same vector; "good" answers line up with the teacher
+    return np.array([[1.0, 0.0] if "fix" in t.lower() else [0.0, 1.0] for t in texts])
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path))
+    cfg = config.Config(min_examples=1, holdout_fraction=0.5, notify="macos")
+    config.save(cfg)
+    db = store.connect()
+    for i in range(80):
+        req = {"messages": [{"role": "user", "content": f"Write a commit message for change {i}"}]}
+        store.add(
+            db,
+            {
+                "source": "t",
+                "request": req,
+                "response": {"content": [{"type": "text", "text": f"Fix bug {i}"}]},
+            },
+        )
+    tasks.group(db, cfg.holdout_fraction)
+    tid = db.execute("select id from tasks").fetchone()[0]
+    db.execute(
+        "insert into runs (task_id, base_model, precision, adapter_path, started_at, finished_at, n_train)"
+        " values (?, 'm', '4bit', '/a', 1, 2, 40)",
+        (tid,),
+    )
+    db.commit()
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda target, text: sent.append(text) or True)
+    yield db, cfg, tid, sent
+    db.close()
+
+
+def gen_with(student):
+    return lambda repo, adapter, msgs, cap: (
+        student if adapter else "**Update** the code as requested in a long way"
+    )
+
+
+def status(db, tid):
+    return db.execute("select status from tasks where id = ?", (tid,)).fetchone()[0]
+
+
+def test_evaluate_ready_notifies_once(env):
+    db, cfg, tid, sent = env
+    q = {"emb": emb, "tok": Tok(), "log": lambda s: None}
+    eid = evals.evaluate(db, cfg, tid, gen=gen_with("Fix the bug"), **q)
+    e = db.execute("select * from evals where id = ?", (eid,)).fetchone()
+    assert e["passed"] == 1
+    assert (e["match_score"], e["base_match"], e["format_valid"]) == (1.0, 0.0, 1.0)
+    assert e["n_holdout"] >= 30 and len(json.loads(e["samples_json"])) == 5
+    assert status(db, tid) == "ready"
+    assert len(sent) == 1 and "commit-message is ready" in sent[0]
+
+    evals.evaluate(db, cfg, tid, gen=gen_with("Fix the bug"), **q)  # still passing: no second popup
+    assert len(sent) == 1
+
+    evals.evaluate(db, cfg, tid, gen=gen_with("Update stuff"), **q)  # fails: re-arms
+    assert status(db, tid) == "training"
+    evals.evaluate(db, cfg, tid, gen=gen_with("Fix the bug"), **q)
+    assert len(sent) == 2
+    kinds = [r[0] for r in db.execute("select kind from events order by id")]
+    assert kinds == ["ready", "notified", "ready", "notified"]
+
+
+def test_evaluate_not_ready_when_no_better_than_base(env):
+    db, cfg, tid, sent = env
+    same = lambda repo, adapter, msgs, cap: "Fix the bug"
+    eid = evals.evaluate(db, cfg, tid, gen=same, emb=emb, tok=Tok(), log=lambda s: None)
+    e = db.execute("select * from evals where id = ?", (eid,)).fetchone()
+    assert not e["passed"] and "untrained" in e["reasons"]
+    assert sent == [] and status(db, tid) == "collecting"
+
+
+def test_live_task_untouched(env):
+    db, cfg, tid, sent = env
+    db.execute("update tasks set status = 'live' where id = ?", (tid,))
+    db.commit()
+    evals.evaluate(db, cfg, tid, gen=gen_with("nope"), emb=emb, tok=Tok(), log=lambda s: None)
+    assert status(db, tid) == "live" and sent == []
+
+
+def test_eval_cli_shows_scores_and_samples(env, monkeypatch):
+    _db, _cfg, _tid, _sent = env
+    monkeypatch.setattr(evals.engine, "generate", gen_with("Fix the bug"))
+    monkeypatch.setattr(evals.engine, "tokenizer", lambda repo: Tok())
+    monkeypatch.setattr(evals.tasks, "embed", emb)
+    r = CliRunner().invoke(app, ["eval", "commit-message"])
+    assert r.exit_code == 0, r.output
+    assert "READY" in r.output and "example 5" in r.output and "Fix the bug" in r.output
+    r = CliRunner().invoke(app, ["status"])
+    assert "READY → distill approve" in r.output
+
+
+def test_notify_targets(monkeypatch):
+    import subprocess
+
+    ran, posted = [], []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: ran.append(cmd))
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(notify.httpx, "post", lambda url, json, timeout: posted.append((url, json)) or Resp())
+    assert notify.send("macos", 'say "hi"')
+    assert ran[0][:2] == ["osascript", "-e"] and '"say \\"hi\\""' in ran[0][2]
+    assert notify.send("slack://hooks.slack.com/services/T/B/x", "hello")
+    assert posted == [("https://hooks.slack.com/services/T/B/x", {"text": "hello"})]
+    assert not notify.send("none", "x")
+
+
+def test_notify_failure_is_quiet(monkeypatch):
+    def boom(*a, **k):
+        raise notify.httpx.ConnectError("down")
+
+    monkeypatch.setattr(notify.httpx, "post", boom)
+    assert notify.send("slack://x", "hi") is False
+
+
+def test_failed_notification_is_retried_once(env, monkeypatch):
+    db, cfg, tid, _sent = env
+    calls = []
+    monkeypatch.setattr(notify, "send", lambda target, text: calls.append(text) or len(calls) > 1)
+    q = {"gen": gen_with("Fix the bug"), "emb": emb, "tok": Tok(), "log": lambda s: None}
+    evals.evaluate(db, cfg, tid, **q)  # send fails
+    evals.evaluate(db, cfg, tid, **q)  # retried, works
+    evals.evaluate(db, cfg, tid, **q)  # already delivered
+    assert len(calls) == 2
+    kinds = [r[0] for r in db.execute("select kind from events order by id")]
+    assert kinds == ["ready", "notified"]
+
+
+def test_ready_transition_happens_once_even_from_a_stale_view(env):
+    db, cfg, tid, sent = env
+    s = Scores(n=40, match=0.9, base=0.1, fmt=1.0)
+    evals.after(db, cfg, tid, "commit-message", s, [])
+    evals.after(db, cfg, tid, "commit-message", s, [])  # e.g. a second eval that started earlier
+    assert len(sent) == 1
+    assert db.execute("select count(*) from events where kind = 'ready'").fetchone()[0] == 1
+
+
+def test_eval_cli_waits_for_training(env):
+    from distill.cli import train as cli
+
+    with cli.lock() as ok:
+        assert ok
+        r = CliRunner().invoke(app, ["eval", "commit-message"])
+    assert r.exit_code == 1 and "training is running" in r.output
+
+
+def test_eval_cli_prints_captured_text_literally(env, monkeypatch):
+    monkeypatch.setattr(evals.engine, "generate", gen_with("Fix [/bold] and [red]x[/red]"))
+    monkeypatch.setattr(evals.engine, "tokenizer", lambda repo: Tok())
+    monkeypatch.setattr(evals.tasks, "embed", emb)
+    r = CliRunner().invoke(app, ["eval", "commit-message"])
+    assert r.exit_code == 0, r.output
+    assert "Fix [/bold] and [red]x[/red]" in r.output
+
+
+def test_scheduled_run_tests_leftover_runs_and_survives_errors(env, monkeypatch):
+    from distill import sched, train
+
+    db, _cfg, tid, _sent = env
+    monkeypatch.setattr(sched, "due", lambda db, cfg: (False, "last run was under a week ago"))
+    monkeypatch.setattr(sched, "free", lambda cfg: (True, "due"))
+    monkeypatch.setattr(train, "auto", lambda *a, **k: pytest.fail("not due"))
+    tried, real = [], evals.evaluate
+
+    def flaky(db, cfg, t, **k):
+        tried.append(t)
+        if len(tried) == 1:
+            raise RuntimeError("model went away")
+        return real(db, cfg, t, gen=gen_with("Fix the bug"), emb=emb, tok=Tok(), log=lambda s: None)
+
+    monkeypatch.setattr(evals, "evaluate", flaky)
+    for _ in range(2):
+        r = CliRunner().invoke(app, ["train", "--auto"])
+        assert r.exit_code == 0, r.output
+    assert tried == [tid, tid] and not evals.needs_eval(db, tid)
+    r = CliRunner().invoke(app, ["train", "--auto"])  # nothing left to test
+    assert tried == [tid, tid]
+
+
+def test_scheduled_run_skips_tests_while_machine_busy(env, monkeypatch):
+    from distill import sched
+
+    monkeypatch.setattr(sched, "due", lambda db, cfg: (False, "machine in use"))
+    monkeypatch.setattr(sched, "free", lambda cfg: (False, "machine in use"))
+    monkeypatch.setattr(evals, "evaluate", lambda *a, **k: pytest.fail("ran while busy"))
+    r = CliRunner().invoke(app, ["train", "--auto"])
+    assert r.exit_code == 0, r.output

@@ -5,7 +5,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from distill import config, prompt, store, tasks
+from distill import config, evals, prompt, store, tasks
 
 app = typer.Typer(no_args_is_help=True, help="Manage task types.")
 out = Console()
@@ -22,12 +22,21 @@ def _example(db, tid: int) -> str:
     return text[:50] + ("…" if len(text) > 50 else "")
 
 
-def _state(name: str, n: int, need: int) -> str:
-    if name == tasks.OTHER:
-        return "stays on teacher"
-    if n < need:
-        return f"collecting (needs {need})"
-    return "ready to train"
+def _state(db, r, need: int) -> tuple[str, str]:
+    """(match, status) columns."""
+    if r["name"] == tasks.OTHER:
+        return "—", "stays on teacher"
+    e = evals.latest(db, r["id"])
+    match = f"{e['match_score']:.0%}" if e else "—"
+    if r["status"] == "live":
+        return match, "live (student)"
+    if r["status"] == "ready":
+        return match, f"READY → distill approve {r['name']}"
+    if e:
+        return match, "not ready: " + (json.loads(e["reasons"]) or ["see distill eval"])[0]
+    if r["n"] < need:
+        return match, f"collecting (needs {need})"
+    return match, "ready to train"
 
 
 def status() -> None:
@@ -44,7 +53,7 @@ def status() -> None:
         out.print(f"Captured: {total:,} tasks over {days} days · model: {cfg.model} ({cfg.precision})\n")
 
         rows = db.execute(
-            "select t.id, t.name, t.detector, count(c.id) n from tasks t join captures c on c.task_id = t.id "
+            "select t.id, t.name, t.detector, t.status, count(c.id) n from tasks t join captures c on c.task_id = t.id "
             "group by t.id order by t.name = 'other', n desc"
         ).fetchall()
         t = Table(box=None)
@@ -59,7 +68,7 @@ def status() -> None:
                 name += f'  (e.g. "{_example(db, r["id"])}")'
             elif r["name"] == tasks.OTHER:
                 name += " (complex)"
-            t.add_row(name, str(r["n"]), "—", _state(r["name"], r["n"], cfg.min_examples))
+            t.add_row(name, str(r["n"]), *_state(db, r, cfg.min_examples))
         if small:
             t.add_row(
                 f"unsorted ({len(small)} small clusters)", str(sum(r["n"] for r in small)), "—", "collecting"

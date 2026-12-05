@@ -59,6 +59,31 @@ By default scheduled training only runs when the Mac is idle and plugged in.
 On an M-series Mac, training Qwen3 4B (4-bit) on ~120 examples takes about
 5 minutes and peaks under 5 GB of memory.
 
+After each training run the student is tested on the held-out examples:
+
+```bash
+distill eval commit-message
+```
+
+shows the scores and five teacher-vs-student examples side by side.
+
+- **match**: how close the student's answers are to the teacher's, by embedding
+  similarity (local, free). The untrained base model is scored the same way and
+  the student has to beat it, so a pass means training actually helped.
+- **format**: task checks, e.g. a commit message's subject line is at most 72
+  characters and isn't markdown; for other tasks the answer must have the same
+  shape as the teacher's (same JSON keys, one line if the teacher's are).
+- **code parses**: for code tasks, how often the student's Python parses,
+  compared with the teacher's.
+
+A task is ready when it has at least 30 held-out examples, match ≥
+`ready.match_score` (0.5), beats the untrained model, and format ≥
+`ready.format_valid` (98%), or ≥ the teacher's own format rate if that's lower.
+Code tasks also need the student's code to parse nearly as often as the
+teacher's (within `ready.runs_ok_delta`). You get one notification (macOS or
+Slack, see `notify`) the first time a task gets there; if it can't be sent, the
+next passing test tries again.
+
 ## Commands
 
 | Command | What it does |
@@ -71,6 +96,7 @@ On an M-series Mac, training Qwen3 4B (4-bit) on ~120 examples takes about
 | `distill status` | Task types, example counts, readiness |
 | `distill tasks rename <old> <new>` | Name a task type |
 | `distill train [task]` | Train now instead of waiting for the schedule |
+| `distill eval <task>` | Scores and side-by-side examples |
 
 Set `DISTILL_HOME` to keep config and data somewhere other than `~/.distill`.
 
