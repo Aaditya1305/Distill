@@ -102,3 +102,10 @@ def test_proxy_starts_when_store_broken(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.proxy, "serve", served.append)
     cli.run_proxy(port=None)
     assert served == [7777]
+
+
+def test_jobs_use_brews_opt_link(monkeypatch):
+    monkeypatch.setattr(service.sys, "executable", "/opt/homebrew/Cellar/distill/0.1.0/libexec/bin/python")
+    assert service.python() == "/opt/homebrew/opt/distill/libexec/bin/python"
+    monkeypatch.setattr(service.sys, "executable", "/Users/me/.venv/bin/python")
+    assert service.python() == "/Users/me/.venv/bin/python"

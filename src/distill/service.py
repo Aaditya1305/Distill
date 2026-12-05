@@ -20,6 +20,12 @@ def plist_path(label: str = LABEL) -> Path:
     return Path.home() / "Library/LaunchAgents" / f"{label}.plist"
 
 
+def python() -> str:
+    """This Python, through Homebrew's opt link when installed by brew, so the
+    jobs keep working after `brew upgrade` removes the old Cellar folder."""
+    return re.sub(r"/Cellar/distill/[^/]+/", "/opt/distill/", sys.executable)
+
+
 def _domain() -> str:
     return f"gui/{os.getuid()}"
 
@@ -27,7 +33,7 @@ def _domain() -> str:
 def _load(label: str, args: list[str], log: str, **extra) -> Path:
     job = {
         "Label": label,
-        "ProgramArguments": [sys.executable, "-m", "distill", *args],
+        "ProgramArguments": [python(), "-m", "distill", *args],
         "EnvironmentVariables": {"DISTILL_HOME": str(config.home())},
         "StandardOutPath": str(config.home() / log),
         "StandardErrorPath": str(config.home() / log),
