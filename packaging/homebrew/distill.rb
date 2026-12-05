@@ -2,7 +2,7 @@
 class Distill < Formula
   desc "Train a small local model to copy the work a big one does for you"
   homepage "https://github.com/modelpath-dev/Distill"
-  url "https://github.com/modelpath-dev/Distill/archive/refs/tags/v0.1.0.tar.gz"
+  url "https://github.com/modelpath-dev/Distill/archive/refs/tags/v0.1.1.tar.gz"
   sha256 "SHA256"
   license "Apache-2.0"
 
