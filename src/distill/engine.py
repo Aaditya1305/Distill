@@ -51,6 +51,16 @@ def train(repo: str, data: Path, out: Path, iters: int, log: Callable[[str], Non
         raise RuntimeError(f"training failed (exit {p.returncode}); see {out / 'train.log'}")
 
 
+def fuse(repo: str, adapter: Path, out: Path) -> None:
+    """Bake the adapter into the base model: a plain mlx-lm model directory."""
+    cmd = [sys.executable, "-m", "mlx_lm", "fuse", "--model", repo]
+    cmd += ["--adapter-path", str(adapter), "--save-path", str(out)]
+    p = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if p.returncode:
+        last = p.stderr.strip().splitlines()[-1:] or [f"exit {p.returncode}"]
+        raise RuntimeError(f"export failed: {last[0]}")
+
+
 @functools.cache
 def tokenizer(repo: str):
     os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")  # hides "PyTorch was not found"

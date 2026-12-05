@@ -154,3 +154,31 @@ def run(
         print(engine.generate(r["base_model"], Path(r["adapter_path"]), msgs, max_tokens))
     finally:
         db.close()
+
+
+def export(
+    task: str,
+    to: Path = typer.Option(None, "--out", "-o", help="Directory to write (default: ./<task>-model)"),
+) -> None:
+    """Write the trained model to a directory for use elsewhere (mlx-lm format)."""
+    from distill import engine
+
+    db = store.connect()
+    try:
+        t = _task(db, task)
+        r = live_run(db, t["id"]) or train.last_run(db, t["id"])
+    finally:
+        db.close()
+    if not r:
+        out.print(f"[red]{t['name']} hasn't been trained yet[/red]")
+        raise typer.Exit(1)
+    to = to or Path(f"{t['name']}-model")
+    if to.exists():
+        out.print(f"[red]{to} already exists[/red]")
+        raise typer.Exit(1)
+    try:
+        engine.fuse(r["base_model"], Path(r["adapter_path"]), to)
+    except RuntimeError as e:
+        out.print(f"[red]{e}[/red]")
+        raise typer.Exit(1) from None
+    print(f"wrote {to} (an mlx-lm model directory)")

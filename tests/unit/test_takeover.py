@@ -259,3 +259,25 @@ def test_hook_never_installs_a_partly_written_message(repo, tmp_path):
     p = subprocess.run([str(hook), str(msg), ""], check=False, preexec_fn=small_files, capture_output=True)
     assert p.returncode == 0
     assert msg.read_text() == ""
+
+
+def test_export_writes_the_approved_run(env, fake_model, monkeypatch, tmp_path):
+    db, tid = env
+    done = []
+    monkeypatch.setattr(engine, "fuse", lambda repo, adapter, to: done.append((repo, str(adapter), to)))
+    evaluated(db, tid, 1)
+    R.invoke(app, ["approve", "commit-message"])
+    out = tmp_path / "m"
+    r = R.invoke(app, ["export", "commit-message", "-o", str(out)])
+    assert r.exit_code == 0, r.output
+    assert done == [("m", "/a1", out)]  # approved run, not the newer run 2
+    out.mkdir()
+    assert R.invoke(app, ["export", "commit-message", "-o", str(out)]).exit_code == 1
+    assert len(done) == 1
+
+
+def test_export_without_approval_uses_latest_run(env, monkeypatch, tmp_path):
+    done = []
+    monkeypatch.setattr(engine, "fuse", lambda repo, adapter, to: done.append(str(adapter)))
+    assert R.invoke(app, ["export", "commit-message", "-o", str(tmp_path / "m")]).exit_code == 0
+    assert done == ["/a2"]
