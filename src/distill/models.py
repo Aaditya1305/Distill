@@ -1,0 +1,92 @@
+"""Catalog of student models that init offers."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Model:
+    key: str
+    name: str
+    repos: dict[str, str]  # precision -> Hugging Face repo id
+    sizes: dict[str, float]  # precision -> download size in GB
+    note: str
+
+    def repo(self, prec: str) -> str:
+        return self.repos[prec]
+
+
+def _mlx(base: str) -> dict[str, str]:
+    return {p: f"mlx-community/{base}-{p}" for p in ("4bit", "8bit")}
+
+
+CATALOG = [
+    Model(
+        "qwen2.5-coder-1.5b",
+        "Qwen2.5-Coder 1.5B",
+        _mlx("Qwen2.5-Coder-1.5B-Instruct"),
+        {"4bit": 0.9, "8bit": 1.7},
+        "fastest, simple tasks only",
+    ),
+    Model(
+        "qwen2.5-coder-3b",
+        "Qwen2.5-Coder 3B",
+        _mlx("Qwen2.5-Coder-3B-Instruct"),
+        {"4bit": 1.8, "8bit": 3.3},
+        "good for code",
+    ),
+    Model(
+        "qwen3-4b",
+        "Qwen3 4B",
+        _mlx("Qwen3-4B-Instruct-2507"),
+        {"4bit": 2.3, "8bit": 4.3},
+        "recommended: best balance",
+    ),
+    Model(
+        "gemma-3-4b", "Gemma 3 4B", _mlx("gemma-3-4b-it"), {"4bit": 3.4, "8bit": 5.7}, "good general writing"
+    ),
+    Model(
+        "phi-4-mini", "Phi-4-mini", _mlx("Phi-4-mini-instruct"), {"4bit": 2.2, "8bit": 4.1}, "good reasoning"
+    ),
+    Model(
+        "qwen2.5-coder-7b",
+        "Qwen2.5-Coder 7B",
+        _mlx("Qwen2.5-Coder-7B-Instruct"),
+        {"4bit": 4.3, "8bit": 8.1},
+        "stronger, slower to train",
+    ),
+]
+
+DEFAULT = "qwen3-4b"
+
+
+def get(key: str) -> Model:
+    for m in CATALOG:
+        if m.key == key:
+            return m
+    raise KeyError(f"unknown model: {key}")
+
+
+def fits(m: Model, prec: str, mem_gb: float) -> bool:
+    # SHORTCUT: rough rule (weights x3 for LoRA training + 4 GB for the OS).
+    # Replace with measured peak memory once Phase 4 training runs exist.
+    return m.sizes[prec] * 3 + 4 <= mem_gb
+
+
+def best(prec: str, mem_gb: float) -> str | None:
+    """The default model if it fits, else the largest one that does."""
+    ok = [m for m in CATALOG if fits(m, prec, mem_gb)]
+    if any(m.key == DEFAULT for m in ok):
+        return DEFAULT
+    return max(ok, key=lambda m: m.sizes[prec]).key if ok else None
+
+
+def repo(key: str, prec: str, mem_gb: float) -> str:
+    """Hugging Face repo for a model key. Anything with a slash is a custom repo."""
+    if "/" in key:
+        return key
+    m = get(key)
+    if not fits(m, prec, mem_gb):
+        raise ValueError(
+            f"{m.name} ({prec}) needs more memory than this machine has; see `distill model list`"
+        )
+    return m.repo(prec)
