@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [macos-14, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv -p 3.12
+      - run: uv pip install -e '.[dev]' ruff
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest -q
+      - name: install check
+        run: |
+          uv venv -p 3.12 /tmp/v
+          uv pip install --python /tmp/v/bin/python .
+          DISTILL_HOME=/tmp/dh /tmp/v/bin/distill model list
