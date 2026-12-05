@@ -47,6 +47,7 @@ def to_py(rx: str) -> str:
     """Translate the bits of Go regex syntax Python lacks."""
     for k, v in POSIX.items():
         rx = rx.replace(k, v)
+    rx = re.sub(r"(?<!\\)((?:\\\\)*)\\z", r"\1\\Z", rx)  # Go's \z is Python's \Z (\z only exists in 3.14+)
     if "(?i)" in rx:
         # Go scopes a mid-pattern (?i) to its group; Python only allows it up front.
         # Applying it to the whole pattern can only over-redact, never miss.
