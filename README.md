@@ -84,6 +84,21 @@ teacher's (within `ready.runs_ok_delta`). You get one notification (macOS or
 Slack, see `notify`) the first time a task gets there; if it can't be sent, the
 next passing test tries again.
 
+## Hand a task to the student
+
+```bash
+distill approve commit-message --hook   # --hook: fill in commit messages in this repo
+git commit                              # message written by the local model
+distill rollback commit-message         # back to the teacher
+```
+
+`distill run <task> [input]` runs the student directly (input on stdin works
+too). It runs fully offline, on the run you approved; later training runs
+don't replace it until you approve again. The hook only fills in an empty
+message: `git commit -m`, merges and amends are left alone, and it never
+replaces a `prepare-commit-msg` hook it didn't install. After a rollback the
+hook does nothing.
+
 ## Commands
 
 | Command | What it does |
@@ -97,6 +112,9 @@ next passing test tries again.
 | `distill tasks rename <old> <new>` | Name a task type |
 | `distill train [task]` | Train now instead of waiting for the schedule |
 | `distill eval <task>` | Scores and side-by-side examples |
+| `distill approve <task> [--hook]` | Hand the task to the student |
+| `distill rollback <task>` | Hand the task back to the teacher |
+| `distill run <task> [input]` | Run the student directly (for hooks and scripts) |
 
 Set `DISTILL_HOME` to keep config and data somewhere other than `~/.distill`.
 
