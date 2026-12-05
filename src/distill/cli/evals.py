@@ -7,6 +7,7 @@ from rich.text import Text
 
 from distill import config, evals, store
 from distill.cli.train import lock
+from distill.cli.tube import busy
 
 out = Console()
 
@@ -48,7 +49,8 @@ def cmd(
                 if not ok:
                     out.print("training is running; try again when it finishes")
                     raise typer.Exit(1)
-                evals.evaluate(db, cfg, tid, log=out.print)
+                with busy(out, "Testing on held-out examples…"):
+                    evals.evaluate(db, cfg, tid, log=out.print)
         e = evals.latest(db, tid)
         if not e:
             out.print(f"{task}: nothing to show yet; run `distill train {task}` first")

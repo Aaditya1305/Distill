@@ -5,6 +5,7 @@ import typer
 from rich.console import Console
 
 from distill import config, evals, sched, store, tasks, train
+from distill.cli.tube import busy
 
 out = Console()
 
@@ -68,8 +69,11 @@ def _train(cfg, task, force, auto) -> None:
             ids = [t["id"] for t in train.trainable(db)]
         try:
             for tid in ids:
-                if train.run(db, cfg, tid, force=force, log=out.print):
-                    evals.evaluate(db, cfg, tid, log=out.print)
+                with busy(out, "Training…"):
+                    ok = train.run(db, cfg, tid, force=force, log=out.print)
+                if ok:
+                    with busy(out, "Testing on held-out examples…"):
+                        evals.evaluate(db, cfg, tid, log=out.print)
         except RuntimeError as e:
             out.print(f"[red]{e}[/red]")
             raise typer.Exit(1) from None

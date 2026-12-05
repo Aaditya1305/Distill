@@ -11,6 +11,7 @@ import typer
 from rich.console import Console
 
 from distill import evals, store, train
+from distill.cli.tube import busy
 
 out = Console(stderr=True)  # stdout is the answer for `distill run`
 
@@ -177,7 +178,8 @@ def export(
         out.print(f"[red]{to} already exists[/red]")
         raise typer.Exit(1)
     try:
-        engine.fuse(r["base_model"], Path(r["adapter_path"]), to)
+        with busy(out, f"Writing {to}…"):
+            engine.fuse(r["base_model"], Path(r["adapter_path"]), to)
     except RuntimeError as e:
         out.print(f"[red]{e}[/red]")
         raise typer.Exit(1) from None
