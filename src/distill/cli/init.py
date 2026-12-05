@@ -4,6 +4,7 @@ from rich.prompt import Confirm, IntPrompt, Prompt
 
 from distill import config, hw, models
 from distill.cli.model import Prec, table
+from distill.cli.tube import busy
 
 out = Console()
 
@@ -15,7 +16,9 @@ TOS = (
 
 def download(repo: str) -> str:
     from huggingface_hub import snapshot_download
+    from huggingface_hub.utils import disable_progress_bars
 
+    disable_progress_bars()  # the test tube shows progress instead
     return snapshot_download(repo)
 
 
@@ -28,8 +31,26 @@ def pick_model(mem_gb: float, prec: str, default: str) -> str:
         "Choose", default=[m.key for m in models.CATALOG].index(default) + 1, choices=ok + [str(n + 1)]
     )
     if i == n + 1:
-        return Prompt.ask("Hugging Face repo id (org/name)")
+        while True:
+            repo = Prompt.ask("Hugging Face repo id (org/name)").strip()
+            ok = models.on_hub(repo)
+            if ok:
+                return repo
+            if ok is None:
+                out.print("[yellow]couldn't reach Hugging Face to check it; using it anyway[/yellow]")
+                return repo
+            out.print(
+                f"[red]{repo} isn't on Hugging Face; check the spelling (private models can't be used)[/red]"
+            )
     return models.CATALOG[i - 1].key
+
+
+APP_NAMES = {"vscode": "VS Code", "cursor": "Cursor", "jetbrains": "JetBrains IDEs", "t3": "T3 Code"}
+
+
+def ask_apps() -> list[str]:
+    out.print("\nBesides the terminal, where do you use Claude Code or Codex?")
+    return ["terminal"] + [a for a, n in APP_NAMES.items() if Confirm.ask(f"  {n}?", default=False)]
 
 
 def run(
@@ -37,6 +58,9 @@ def run(
     precision: Prec = typer.Option(None),
     capture: list[str] = typer.Option(None, help="claude-code, codex, api (repeatable)"),
     notify: str = typer.Option(None, help="macos, none, or slack://<webhook>"),
+    app: list[str] = typer.Option(
+        None, help="vscode, cursor, jetbrains, t3 (repeatable; terminal is always on)"
+    ),
     no_download: bool = typer.Option(False, "--no-download", help="Skip the model download"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Accept defaults for anything not given"),
 ) -> None:
@@ -71,10 +95,15 @@ def run(
     else:
         srcs = [s for s in config.SOURCES if Confirm.ask(f"Capture {s}?", default=s != "api")]
 
+    if app:
+        apps = ["terminal", *(a for a in app if a != "terminal")]
+    else:
+        apps = ["terminal"] if yes else ask_apps()
+
     if notify is None:
         notify = "macos" if yes else Prompt.ask("Notify via", default="macos")
 
-    cfg = config.Config(model=key, precision=prec, engine=m.engine, capture=srcs, notify=notify)
+    cfg = config.Config(model=key, precision=prec, engine=m.engine, capture=srcs, apps=apps, notify=notify)
     try:
         cfg.check()
         repo = models.repo(key, prec, m.mem_gb)
@@ -83,9 +112,9 @@ def run(
         raise typer.Exit(2) from None
 
     if not no_download:
-        out.print(f"Downloading {repo}…")
-        download(repo)
-        out.print("done")
+        with busy(out, f"Downloading {repo}…"):
+            download(repo)
+        out.print(f"Downloaded {repo}")
 
     p = config.save(cfg)
     out.print(f"Config saved to {p}")

@@ -126,3 +126,64 @@ def test_model_set_too_big(env, monkeypatch):
     small_mac(monkeypatch, 8)
     assert run(app, ["model", "set", "qwen2.5-coder-7b"]).exit_code == 2
     assert config.load().model == "qwen3-4b"
+
+
+def test_init_asks_where_you_code(env):
+    # precision, model, 3 capture questions, then VS Code / Cursor / JetBrains / T3, then notify
+    r = run(app, ["init"], input="4bit\n3\ny\ny\nn\nn\ny\nn\ny\nmacos\n")
+    assert r.exit_code == 0, r.output
+    assert config.load().apps == ["terminal", "cursor", "t3"]
+
+
+def test_init_app_flag_keeps_terminal(env):
+    assert run(app, ["init", "-y", "--app", "t3"]).exit_code == 0
+    assert config.load().apps == ["terminal", "t3"]
+
+
+def test_custom_model_must_be_on_hugging_face(env, monkeypatch):
+    known = {"me/real-model": True, "me/typo": False}
+    monkeypatch.setattr(models, "on_hub", lambda repo: known.get(repo))
+    # precision, "7" = custom, a typo, then the real id, then defaults
+    r = run(
+        app, ["init", "--no-download"], input="4bit\n7\nme/typo\nme/real-model\ny\ny\nn\nn\nn\nn\nn\nmacos\n"
+    )
+    assert r.exit_code == 0, r.output
+    assert "me/typo isn't on Hugging Face" in " ".join(r.output.split())
+    assert config.load().model == "me/real-model"
+
+
+def test_on_hub(monkeypatch):
+    import huggingface_hub
+    from huggingface_hub import errors
+
+    def info(repo):
+        if repo == "bad id":
+            raise errors.HFValidationError("bad")
+        if repo == "offline/x":
+            raise OSError("no network")
+        if repo != "me/real":
+            raise errors.RepositoryNotFoundError.__new__(
+                errors.RepositoryNotFoundError
+            )  # needs an HTTP response
+
+    monkeypatch.setattr(huggingface_hub, "model_info", info)
+    assert models.on_hub("me/real") is True
+    assert models.on_hub("me/missing") is False
+    assert models.on_hub("bad id") is False
+    assert models.on_hub("offline/x") is None
+
+
+def test_download_hides_hf_bars_even_after_a_hub_check(monkeypatch):
+    import huggingface_hub
+    from huggingface_hub.utils import are_progress_bars_disabled, enable_progress_bars
+
+    models.on_hub("bad id")  # imports huggingface_hub first, as the custom-model prompt does
+    seen = []
+    monkeypatch.setattr(
+        huggingface_hub, "snapshot_download", lambda repo: seen.append(are_progress_bars_disabled())
+    )
+    try:
+        init.download("me/model")
+    finally:
+        enable_progress_bars()
+    assert seen == [True]

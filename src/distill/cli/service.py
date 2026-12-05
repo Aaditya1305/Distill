@@ -9,8 +9,31 @@ from rich.console import Console
 from rich.prompt import Confirm
 
 from distill import config, proxy, service, store
+from distill.cli.init import ask_apps
 
 out = Console()
+
+
+def notes(apps: list[str], claude: bool, codex: bool) -> list[str]:
+    """What each app the user codes in gets from this start, from what actually got set up."""
+    tools = " and ".join(t for t, ok in (("Claude Code", claude), ("Codex", codex)) if ok)
+    lines = []
+    for a in apps:
+        if a == "terminal" and tools:
+            lines.append(f"terminal: new {tools} sessions are captured")
+        elif a in ("vscode", "cursor") and tools:
+            lines.append(
+                f"{'VS Code' if a == 'vscode' else 'Cursor'}: reload the window; {tools} are captured"
+            )
+        elif a == "jetbrains" and claude:
+            lines.append("JetBrains: restart the IDE; the Claude Code plugin is captured")
+        elif a == "t3" and claude:
+            lines.append("T3 Code: Claude chats started from now on are captured")
+        if a == "cursor":
+            lines.append("Cursor: its own chat and agent run on Cursor's servers and can't be captured")
+        if a == "t3" and codex:
+            lines.append("T3 Code: its built-in Codex keeps its own config and isn't captured")
+    return lines
 
 
 def wait_up(port: int, secs: float = 30) -> bool:
@@ -50,9 +73,26 @@ def start(
         service.install_trainer()
         out.print(f"training scheduled {cfg.train_schedule} ({cfg.train_when.replace('_', ' ')})")
 
+    if not cfg.apps and not yes:
+        cfg.apps = ask_apps()
+        config.save(cfg)
+
+    claude = codex = False
     if "claude-code" in cfg.capture:
+        p = service.claude_path()
+        if yes or Confirm.ask(f"Point Claude Code at the proxy ({p})?", default=True):
+            try:
+                changed = service.set_claude(p, port)
+            except ValueError as e:
+                out.print(f"  [red]{e}[/red]")
+            else:
+                claude = True
+                out.print(
+                    "  Claude Code settings updated" if changed else "  Claude Code already points here"
+                )
+    if "api" in cfg.capture:
         p = service.profile()
-        if yes or Confirm.ask(f"Add ANTHROPIC_BASE_URL to {p}?", default=True):
+        if yes or Confirm.ask(f"Add ANTHROPIC_BASE_URL to {p} (for scripts using the SDK)?", default=True):
             if service.add_env(p, port):
                 out.print(f"  added to {p}; open a new shell (or `source {p}`)")
             else:
@@ -65,8 +105,15 @@ def start(
             except ValueError as e:
                 out.print(f"  [red]{e}[/red]")
             else:
+                codex = True
                 out.print(f"  Codex config updated{f' (backup: {bak})' if bak else ''}")
                 out.print("  [dim]Codex only routes through the proxy with API-key login.[/dim]")
+
+    lines = notes(cfg.apps or ["terminal"], claude, codex)
+    if lines:
+        out.print("\nAlready-open sessions keep the old setting. Then:")
+        for ln in lines:
+            out.print(f"  {ln}")
 
 
 def stop(
@@ -84,6 +131,8 @@ def stop(
         service.uninstall(service.TRAINER)
     if keep_config:
         return
+    if service.unset_claude(service.claude_path()):
+        out.print("  Claude Code settings restored; restart open sessions")
     if service.remove_env(service.profile()):
         out.print(f"  removed ANTHROPIC_BASE_URL from {service.profile()}; open a new shell")
     if service.unset_codex(service.codex_path()):

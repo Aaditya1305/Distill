@@ -24,12 +24,17 @@ Without Homebrew (Python 3.12+):
 downloads it from Hugging Face and writes `~/.distill/config.yaml`.
 
 `distill start` runs a capture proxy on `http://localhost:7777` (a launchd job) and offers to
-point Claude Code (`ANTHROPIC_BASE_URL` in your shell profile) and Codex
-(`openai_base_url` in `~/.codex/config.toml`, backed up first) at it. Then use
-them as usual. Replies stream through untouched; each request and reply is
+point Claude Code (`env.ANTHROPIC_BASE_URL` in `~/.claude/settings.json`) and
+Codex (`openai_base_url` in `~/.codex/config.toml`, backed up first) at it. Then
+use them as usual. Replies stream through untouched; each request and reply is
 scrubbed of secrets and saved to `~/.distill/distill.db`.
 
-Codex only goes through the proxy when it's logged in with an API key.
+`init` asks where you code besides the terminal. Claude Code reads its settings
+file wherever it runs, so it's captured in the terminal, the VS Code, Cursor and
+JetBrains extensions, and T3 Code; sessions already open need a restart.
+Cursor's own chat and agent run on Cursor's servers and can't be captured, and
+T3 Code's built-in Codex keeps its own config. Codex only goes through the proxy
+when it's logged in with an API key.
 
 `distill stop` stops the proxy and undoes both config changes.
 
@@ -130,7 +135,7 @@ are deleted after `retention_days` (90 by default).
 ## Uninstall
 
 ```bash
-distill stop              # stops the proxy and training job, restores shell and Codex config
+distill stop              # stops the proxy and training job, restores Claude Code and Codex config
 brew uninstall distill    # or: uv tool uninstall distill
 rm -rf ~/.distill         # captures, trained adapters, config
 ```

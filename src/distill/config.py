@@ -10,6 +10,7 @@ SOURCES = ("claude-code", "codex", "api")
 SCHEDULES = ("weekly", "nightly", "manual")
 JUDGES = ("embeddings",)
 WHEN = ("idle_and_plugged_in", "always")
+APPS = ("terminal", "vscode", "cursor", "jetbrains", "t3")  # where Claude Code / Codex get used
 
 
 def home() -> Path:
@@ -33,6 +34,7 @@ class Config:
     precision: str = "4bit"
     engine: str = "mlx"
     capture: list[str] = field(default_factory=lambda: ["claude-code", "codex"])
+    apps: list[str] = field(default_factory=list)  # empty: not asked yet
     proxy_port: int = 7777
     train_schedule: str = "weekly"
     train_when: str = "idle_and_plugged_in"
@@ -62,6 +64,9 @@ class Config:
         for s in self.capture:
             if s not in SOURCES:
                 bad("capture", s)
+        for a in self.apps:
+            if a not in APPS:
+                bad("apps", a)
         if not (self.notify in ("macos", "none") or self.notify.startswith("slack://")):
             bad("notify", self.notify)
         if not 1 <= self.proxy_port <= 65535:

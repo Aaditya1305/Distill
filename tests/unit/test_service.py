@@ -1,3 +1,7 @@
+import json
+
+import pytest
+
 from distill import service
 
 
@@ -109,3 +113,159 @@ def test_jobs_use_brews_opt_link(monkeypatch):
     assert service.python() == "/opt/homebrew/opt/distill/libexec/bin/python"
     monkeypatch.setattr(service.sys, "executable", "/Users/me/.venv/bin/python")
     assert service.python() == "/Users/me/.venv/bin/python"
+
+
+@pytest.fixture
+def claude(tmp_path, monkeypatch):
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    return service.claude_path()
+
+
+def test_claude_settings_set_and_restore(claude):
+    claude.parent.mkdir()
+    claude.write_text(json.dumps({"model": "opus", "env": {"FOO": "1"}}))
+    assert service.set_claude(claude, 7777)
+    assert not service.set_claude(claude, 7777)  # already there
+    data = json.loads(claude.read_text())
+    assert data == {"model": "opus", "env": {"FOO": "1", "ANTHROPIC_BASE_URL": "http://localhost:7777"}}
+    assert service.set_claude(claude, 8888)  # port change: our own value, replaced
+    assert service.unset_claude(claude)
+    assert json.loads(claude.read_text()) == {"model": "opus", "env": {"FOO": "1"}}
+    assert not service.unset_claude(claude)
+
+
+def test_claude_settings_created_and_removed_cleanly(claude):
+    assert service.set_claude(claude, 7777)  # no file yet
+    service.unset_claude(claude)
+    assert json.loads(claude.read_text()) == {}
+
+
+def test_claude_settings_leave_other_urls_alone(claude):
+    claude.parent.mkdir()
+    claude.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gateway.corp"}}))
+    with pytest.raises(ValueError, match="already sets"):
+        service.set_claude(claude, 7777)
+    claude.write_text("{not json")
+    with pytest.raises(ValueError, match="valid JSON"):
+        service.set_claude(claude, 7777)
+    assert claude.read_text() == "{not json"
+
+
+def test_claude_settings_stop_keeps_a_url_the_user_changed(claude):
+    service.set_claude(claude, 7777)
+    claude.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gateway.corp"}}))
+    assert not service.unset_claude(claude)
+    assert json.loads(claude.read_text())["env"]["ANTHROPIC_BASE_URL"] == "https://gateway.corp"
+
+
+@pytest.fixture
+def mocked_start(claude, tmp_path, monkeypatch):
+    from distill.cli import service as cli
+
+    rc = tmp_path / ".zshrc"
+    monkeypatch.setattr(service, "profile", lambda: rc)
+    monkeypatch.setattr(service, "codex_path", lambda: tmp_path / "codex.toml")
+    monkeypatch.setattr(cli.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(service, "install", lambda port: None)
+    monkeypatch.setattr(service, "uninstall", lambda *a: None)
+    monkeypatch.setattr(cli, "wait_up", lambda port: True)
+    return rc
+
+
+def test_start_covers_claude_code_in_every_app(claude, mocked_start):
+    from typer.testing import CliRunner
+
+    from distill import config
+    from distill.cli import app
+
+    config.save(config.Config(apps=["terminal", "t3", "cursor"], train_schedule="manual"))
+    rc = mocked_start
+
+    r = CliRunner().invoke(app, ["start", "--yes"])
+    assert r.exit_code == 0, r.output
+    assert json.loads(claude.read_text())["env"]["ANTHROPIC_BASE_URL"] == "http://localhost:7777"
+    assert not rc.exists()  # Claude Code no longer depends on the shell profile
+    out = " ".join(r.output.split())
+    assert "T3 Code: Claude chats" in out and "Cursor: its own chat" in out
+
+    r = CliRunner().invoke(app, ["stop"])
+    assert r.exit_code == 0, r.output
+    assert json.loads(claude.read_text()) == {}
+
+
+def test_settings_permissions_kept(claude):
+    claude.parent.mkdir()
+    claude.write_text("{}")
+    claude.chmod(0o640)
+    service.set_claude(claude, 7777)
+    assert claude.stat().st_mode & 0o777 == 0o640
+    service.unset_claude(claude)
+    assert claude.stat().st_mode & 0o777 == 0o640
+
+
+def test_new_settings_file_is_private(claude):
+    service.set_claude(claude, 7777)
+    assert claude.stat().st_mode & 0o777 == 0o600
+
+
+def test_settings_edit_redone_when_claude_code_writes_meanwhile(claude, monkeypatch):
+    claude.parent.mkdir()
+    claude.write_text("{}")
+    real, hits = service.tempfile.mkstemp, []
+
+    def racing(**k):  # Claude Code saves a permission rule while we're mid-edit
+        if not hits:
+            hits.append(1)
+            claude.write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}}))
+        return real(**k)
+
+    monkeypatch.setattr(service.tempfile, "mkstemp", racing)
+    assert service.set_claude(claude, 7777)
+    data = json.loads(claude.read_text())
+    assert data["permissions"] == {"allow": ["Bash(ls)"]}
+    assert data["env"]["ANTHROPIC_BASE_URL"] == "http://localhost:7777"
+    assert [f for f in claude.parent.iterdir() if f.name != "settings.json"] == []  # no temp files left
+
+
+def test_notes_follow_what_got_set_up():
+    from distill.cli.service import notes
+
+    apps = ["terminal", "t3", "cursor", "jetbrains"]
+    assert not any("Claude chats" in n or "JetBrains" in n for n in notes(apps, claude=False, codex=True))
+    only_claude = " ".join(notes(apps, claude=True, codex=False))
+    assert "Codex" not in only_claude and "T3 Code: Claude chats" in only_claude
+    assert notes(["terminal"], claude=False, codex=False) == []
+    assert any("can't be captured" in n for n in notes(["cursor"], claude=False, codex=False))
+
+
+def test_start_refused_gateway_claims_nothing(claude, mocked_start):
+    from typer.testing import CliRunner
+
+    from distill import config
+    from distill.cli import app
+
+    config.save(config.Config(capture=["claude-code"], apps=["terminal", "t3"], train_schedule="manual"))
+    claude.parent.mkdir()
+    claude.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gateway.corp"}}))
+    r = CliRunner().invoke(app, ["start", "--yes"])
+    out = " ".join(r.output.split())
+    assert "already sets" in out and "captured" not in out
+
+
+def test_start_asks_apps_for_old_configs_and_stop_cleans_old_shell_line(claude, mocked_start):
+    from typer.testing import CliRunner
+
+    from distill import config
+    from distill.cli import app
+
+    config.path().parent.mkdir(parents=True, exist_ok=True)
+    config.path().write_text("model: qwen3-4b\ncapture: [claude-code]\ntrain_schedule: manual\n")  # v0.1.0
+    rc = mocked_start
+    service.add_env(rc, 7777)  # v0.1.0 put Claude Code in the shell profile
+    # VS Code / Cursor / JetBrains / T3, then "point Claude Code at the proxy?"
+    r = CliRunner().invoke(app, ["start"], input="n\nn\nn\ny\ny\n")
+    assert r.exit_code == 0, r.output
+    assert config.load().apps == ["terminal", "t3"]
+    assert CliRunner().invoke(app, ["stop"]).exit_code == 0
+    assert "ANTHROPIC_BASE_URL" not in rc.read_text()

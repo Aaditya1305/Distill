@@ -1,11 +1,14 @@
 """Background service (launchd) and the shell / Codex config hooks."""
 
+import json
 import os
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -113,6 +116,102 @@ def remove_env(p: Path) -> bool:
     if new != text:
         p.write_text(new)
     return new != text
+
+
+# claude code: env in ~/.claude/settings.json, which every Claude Code reads
+# (terminal, IDE extensions, T3 Code), unlike a shell profile
+
+
+def claude_path() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / "settings.json"
+
+
+def _claude_mark() -> Path:
+    return config.home() / "claude-url"  # the URL we set, so stop only removes ours
+
+
+def _parse(p: Path, text: str) -> dict:
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError:
+        raise ValueError(f"{p} isn't valid JSON; not touching it") from None
+    if not isinstance(data, dict) or not isinstance(data.get("env", {}), dict):
+        raise ValueError(f"unexpected layout in {p}; not touching it")  # noqa: TRY004 - callers catch ValueError
+    return data
+
+
+def _edit(p: Path, fn) -> bool:
+    """Apply fn(data) -> changed to a JSON file, keeping its permissions.
+
+    Claude Code writes this file too, so if it changes while we work we start
+    over from the new contents rather than overwrite them.
+    """
+    for _ in range(3):
+        before = p.read_text() if p.exists() else None
+        data = _parse(p, before or "")
+        if not fn(data):
+            return False
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".distill")  # mode 0600
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(json.dumps(data, indent=2) + "\n")
+            if before is not None:
+                os.chmod(tmp, stat.S_IMODE(p.stat().st_mode))
+            if (p.read_text() if p.exists() else None) != before:
+                continue  # changed underneath us; a tiny window remains between this check and replace
+            os.replace(tmp, p)
+            tmp = None
+            return True
+        finally:
+            if tmp:
+                os.unlink(tmp)
+    raise ValueError(f"{p} kept changing; try again")
+
+
+def set_claude(p: Path, port: int) -> bool:
+    """Point Claude Code at the proxy. False if it already is."""
+    url = f"http://localhost:{port}"
+    mark = _claude_mark()
+
+    def fn(data):
+        env = data.setdefault("env", {})
+        cur = env.get("ANTHROPIC_BASE_URL")
+        if cur == url:
+            return False
+        if cur and not (mark.exists() and mark.read_text() == cur):
+            raise ValueError(f"{p} already sets ANTHROPIC_BASE_URL={cur}; not touching it")
+        env["ANTHROPIC_BASE_URL"] = url
+        return True
+
+    changed = _edit(p, fn)
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(url)
+    return changed
+
+
+def unset_claude(p: Path) -> bool:
+    """Remove our ANTHROPIC_BASE_URL; anything else in the file stays."""
+    mark = _claude_mark()
+    if not mark.exists():
+        return False
+    ours = mark.read_text()
+
+    def fn(data):
+        env = data.get("env", {})
+        if env.get("ANTHROPIC_BASE_URL") != ours:
+            return False
+        del env["ANTHROPIC_BASE_URL"]
+        if not env:
+            data.pop("env")
+        return True
+
+    try:
+        changed = _edit(p, fn)
+    except ValueError:
+        return False
+    mark.unlink()
+    return changed
 
 
 # codex: openai_base_url is a top-level key in ~/.codex/config.toml

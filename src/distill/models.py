@@ -90,3 +90,16 @@ def repo(key: str, prec: str, mem_gb: float) -> str:
             f"{m.name} ({prec}) needs more memory than this machine has; see `distill model list`"
         )
     return m.repo(prec)
+
+
+def on_hub(repo: str) -> bool | None:
+    """Is this model on Hugging Face? None when we can't tell (offline)."""
+    from huggingface_hub import errors, model_info
+
+    try:
+        model_info(repo)
+    except (errors.RepositoryNotFoundError, errors.HFValidationError):
+        return False
+    except (errors.HTTPError, OSError):
+        return None
+    return True
