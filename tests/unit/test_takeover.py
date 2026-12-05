@@ -1,0 +1,260 @@
+import os
+import resource
+import signal
+import subprocess
+
+import pytest
+from typer.testing import CliRunner
+
+from distill import config, engine, store, tasks
+from distill.cli import app, takeover
+
+R = CliRunner()
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path / "home"))
+    cfg = config.Config(min_examples=1, holdout_fraction=0.5)
+    config.save(cfg)
+    db = store.connect()
+    for i in range(10):
+        req = {"messages": [{"role": "user", "content": f"Write a commit message for change {i}"}]}
+        resp = {"content": [{"type": "text", "text": f"Fix bug {i}"}]}
+        store.add(db, {"source": "t", "request": req, "response": resp})
+    tasks.group(db, cfg.holdout_fraction)
+    tid = db.execute("select id from tasks").fetchone()[0]
+    for n in (1, 2):
+        db.execute(
+            "insert into runs (task_id, base_model, precision, adapter_path, started_at, finished_at, n_train)"
+            " values (?, 'm', '4bit', ?, 1, 2, 5)",
+            (tid, f"/a{n}"),
+        )
+    db.commit()
+    yield db, tid
+    db.close()
+
+
+def evaluated(db, tid, run_id, passed=True):
+    db.execute(
+        "insert into evals (run_id, created_at, match_score, base_match, format_valid, teacher_format,"
+        " n_holdout, passed, reasons, samples_json) values (?, 1, .9, .1, 1, 1, 40, ?, '[]', '[]')",
+        (run_id, passed),
+    )
+    db.execute("update tasks set status = ? where id = ?", ("ready" if passed else "training", tid))
+    db.commit()
+
+
+def status(db, tid):
+    return db.execute("select status from tasks where id = ?", (tid,)).fetchone()[0]
+
+
+@pytest.fixture
+def fake_model(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        engine, "tokenizer", lambda repo: type("T", (), {"encode": lambda s, t, **k: t.split()})()
+    )
+
+    def gen(repo, adapter, msgs, max_tokens):
+        calls.append((str(adapter), msgs[0]["content"], os.environ.get("HF_HUB_OFFLINE")))
+        return "Fix the parser"
+
+    monkeypatch.setattr(engine, "generate", gen)
+    return calls
+
+
+def test_approve_needs_a_passing_eval(env):
+    db, tid = env
+    r = R.invoke(app, ["approve", "commit-message"])
+    assert r.exit_code == 1 and status(db, tid) == "collecting"
+    evaluated(db, tid, 1, passed=False)
+    assert R.invoke(app, ["approve", "commit-message"]).exit_code == 1
+
+
+def test_run_uses_the_approved_adapter_offline(env, fake_model):
+    db, tid = env
+    assert R.invoke(app, ["run", "commit-message", "diff"]).exit_code == 1  # not approved yet
+    evaluated(db, tid, 1)  # run 1 passed; run 2 is newer but untested
+    r = R.invoke(app, ["approve", "commit-message"])
+    assert r.exit_code == 0, r.output
+    assert status(db, tid) == "live"
+    r = R.invoke(app, ["run", "commit-message"], input="Write a commit message for: x")
+    assert r.exit_code == 0, r.output
+    assert r.stdout.strip() == "Fix the parser"
+    assert fake_model == [("/a1", "Write a commit message for: x", "1")]
+
+
+def test_run_finds_a_renamed_builtin(env, fake_model):
+    db, tid = env
+    evaluated(db, tid, 1)
+    R.invoke(app, ["approve", "commit-message"])
+    db.execute("update tasks set name = 'commits' where id = ?", (tid,))
+    db.commit()
+    assert R.invoke(app, ["run", "commit-message", "x"]).exit_code == 0
+
+
+def test_rollback_hands_back(env, fake_model):
+    db, tid = env
+    evaluated(db, tid, 1)
+    R.invoke(app, ["approve", "commit-message"])
+    assert R.invoke(app, ["rollback", "commit-message"]).exit_code == 0
+    assert status(db, tid) == "ready"  # its eval still passes
+    assert R.invoke(app, ["run", "commit-message", "x"]).exit_code == 1
+    kinds = [r[0] for r in db.execute("select kind from events order by id")]
+    assert kinds == ["approved", "rolled_back"]
+    assert R.invoke(app, ["approve", "commit-message"]).exit_code == 0
+
+
+def test_rollback_after_failed_eval_needs_retraining(env, fake_model):
+    db, tid = env
+    evaluated(db, tid, 1)
+    R.invoke(app, ["approve", "commit-message"])
+    evaluated(db, tid, 2, passed=False)
+    db.execute("update tasks set status = 'live' where id = ?", (tid,))  # evals leave live tasks alone
+    db.commit()
+    R.invoke(app, ["rollback", "commit-message"])
+    assert status(db, tid) == "training"
+    assert R.invoke(app, ["approve", "commit-message"]).exit_code == 1
+
+
+def git(repo, *args, **kw):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, **kw)
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    d = tmp_path / "repo"
+    d.mkdir()
+    git(d, "init", "-q")
+    git(d, "config", "user.email", "t@t")  # temp repo only
+    git(d, "config", "user.name", "t")
+    monkeypatch.chdir(d)
+    return d
+
+
+def test_hook_fills_only_an_empty_message(repo, tmp_path):
+    fake = tmp_path / "fake-distill"
+    fake.write_text('#!/bin/sh\ncat > "$0.in"\necho "Add hello"\n')
+    fake.chmod(0o755)
+    takeover.install_hook(str(fake))
+
+    (repo / "a.txt").write_text("hello\n")
+    git(repo, "add", "a.txt")
+    git(repo, "commit", "-q", env={**os.environ, "GIT_EDITOR": "true"})
+    assert git(repo, "log", "-1", "--format=%B").stdout.strip() == "Add hello"
+    sent = (tmp_path / "fake-distill.in").read_text()
+    assert sent.startswith("Write a commit message for this diff:") and "+hello" in sent
+
+    (repo / "a.txt").write_text("bye\n")
+    git(repo, "commit", "-qam", "Mine")
+    assert git(repo, "log", "-1", "--format=%B").stdout.strip() == "Mine"
+
+
+def test_hook_failure_leaves_message_alone(repo, tmp_path):
+    takeover.install_hook(str(tmp_path / "missing"))
+    (repo / "a.txt").write_text("x\n")
+    git(repo, "add", "a.txt")
+    p = subprocess.run(
+        ["git", "commit", "-q"], check=False, env={**os.environ, "GIT_EDITOR": "true"}, capture_output=True
+    )
+    assert p.returncode != 0  # git's own "empty message" abort, not a hook crash
+    assert b"empty commit message" in p.stderr.lower() or b"aborting" in p.stderr.lower()
+
+
+def test_hook_never_replaces_a_foreign_one(repo):
+    h = repo / ".git" / "hooks" / "prepare-commit-msg"
+    h.write_text("#!/bin/sh\necho theirs\n")
+    with pytest.raises(RuntimeError, match="isn't ours"):
+        takeover.install_hook("distill")
+    assert "theirs" in h.read_text()
+    h.unlink()
+    takeover.install_hook("distill")
+    takeover.install_hook("distill")  # ours: reinstall is fine
+
+
+def test_approve_hook_flag(env, repo):
+    db, tid = env
+    evaluated(db, tid, 1)
+    r = R.invoke(app, ["approve", "commit-message", "--hook"])
+    assert r.exit_code == 0, r.output
+    assert (repo / ".git" / "hooks" / "prepare-commit-msg").exists()
+
+
+def test_reapprove_switches_to_a_newer_tested_run(env, fake_model):
+    db, tid = env
+    evaluated(db, tid, 1)
+    R.invoke(app, ["approve", "commit-message"])
+    db.execute("update tasks set status = 'live' where id = ?", (tid,))
+    evaluated(db, tid, 2, passed=False)
+    db.execute("update tasks set status = 'live' where id = ?", (tid,))
+    db.commit()
+    R.invoke(app, ["approve", "commit-message"])  # latest eval failed: keep run 1
+    R.invoke(app, ["run", "commit-message", "x"])
+    evaluated(db, tid, 2)
+    db.execute("update tasks set status = 'live' where id = ?", (tid,))
+    db.commit()
+    R.invoke(app, ["approve", "commit-message"])
+    R.invoke(app, ["run", "commit-message", "x"])
+    assert [c[0] for c in fake_model] == ["/a1", "/a2"]
+
+
+def fake_distill(d, name="fake-distill"):
+    fake = d / name
+    fake.write_text('#!/bin/sh\necho "Add hello"\n')
+    fake.chmod(0o755)
+    return fake
+
+
+def editor(msg):
+    return {**os.environ, "GIT_EDITOR": f'f() {{ echo {msg} > "$1"; }}; f'}
+
+
+def test_hook_with_odd_exe_path_and_hooks_path(repo, tmp_path):
+    odd = tmp_path / "it's here"
+    odd.mkdir()
+    git(repo, "config", "core.hooksPath", "githooks")
+    path = takeover.install_hook(str(fake_distill(odd)))
+    assert path == (repo / "githooks" / "prepare-commit-msg").resolve()
+    (repo / "a.txt").write_text("hi\n")
+    git(repo, "add", "a.txt")
+    git(repo, "commit", "-q", env={**os.environ, "GIT_EDITOR": "true"})
+    assert git(repo, "log", "-1", "--format=%B").stdout.strip() == "Add hello"
+
+
+def test_hook_leaves_amend_alone(repo, tmp_path):
+    takeover.install_hook(str(fake_distill(tmp_path)))
+    (repo / "a.txt").write_text("hi\n")
+    git(repo, "add", "a.txt")
+    git(repo, "commit", "-qm", "Mine")
+    git(repo, "commit", "-q", "--amend", env={**os.environ, "GIT_EDITOR": "true"})
+    assert git(repo, "log", "-1", "--format=%B").stdout.strip() == "Mine"
+
+
+def test_hook_write_failure_doesnt_block_the_commit(repo, tmp_path):
+    takeover.install_hook(str(fake_distill(tmp_path)))
+    (repo / ".git" / "COMMIT_EDITMSG.distill").mkdir()  # the temp file can't be written
+    (repo / "a.txt").write_text("hi\n")
+    git(repo, "add", "a.txt")
+    git(repo, "commit", "-q", env=editor("Manual"))
+    assert git(repo, "log", "-1", "--format=%B").stdout.strip() == "Manual"
+    assert (repo / ".git" / "COMMIT_EDITMSG.distill").is_dir()  # not ours to delete
+
+
+def test_hook_never_installs_a_partly_written_message(repo, tmp_path):
+    fake = tmp_path / "fake-distill"
+    fake.write_text('#!/bin/sh\nprintf "A%.0s" $(seq 2000)\n')
+    fake.chmod(0o755)
+    hook = takeover.install_hook(str(fake))
+    (repo / "a.txt").write_text("hi\n")
+    git(repo, "add", "a.txt")
+    msg = tmp_path / "MSG"
+    msg.write_text("")
+
+    def small_files():  # writes past 512 bytes fail instead of killing the shell
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (512, 512))
+
+    p = subprocess.run([str(hook), str(msg), ""], check=False, preexec_fn=small_files, capture_output=True)
+    assert p.returncode == 0
+    assert msg.read_text() == ""
