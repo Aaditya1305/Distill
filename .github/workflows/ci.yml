@@ -8,19 +8,21 @@ on:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-14, ubuntu-latest]
+        py: ["3.12", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv venv -p 3.12
+      - run: uv venv -p ${{ matrix.py }}
       - run: uv pip install -e '.[dev]' ruff
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest -q
       - name: install check
         run: |
-          uv venv -p 3.12 /tmp/v
+          uv venv -p ${{ matrix.py }} /tmp/v
           uv pip install --python /tmp/v/bin/python .
           DISTILL_HOME=/tmp/dh /tmp/v/bin/distill model list
