@@ -32,7 +32,7 @@ distill = "distill.cli:main"
 packages = ["src/distill"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests/unit", "tests/integration"]  # tests/e2e trains a real model; run it explicitly
 
 [tool.ruff]
 line-length = 110
