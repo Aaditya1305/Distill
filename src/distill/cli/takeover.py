@@ -1,0 +1,156 @@
+"""Hand a task to the student (approve), give it back (rollback), and run it."""
+
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import typer
+from rich.console import Console
+
+from distill import evals, store, train
+
+out = Console(stderr=True)  # stdout is the answer for `distill run`
+
+MARK = "# added by distill"
+HOOK = """#!/bin/sh
+{mark}: fills in an empty commit message from the local model
+[ -z "$2" ] || exit 0  # -m, -F, merge, amend...: leave it alone
+msg=$({{ printf 'Write a commit message for this diff:\\n\\n'; git diff --cached --stat; echo
+       git diff --cached; }} | {exe} run commit-message 2>/dev/null) || exit 0
+[ -n "$msg" ] || exit 0
+# mv only replaces the message once the new one is fully written
+{{ printf '%s\\n' "$msg" && cat "$1"; }} > "$1.distill" 2>/dev/null && mv "$1.distill" "$1" 2>/dev/null ||
+  rm -f "$1.distill" 2>/dev/null
+exit 0
+"""
+
+
+def _task(db, name: str):
+    """By name, or by built-in key so hooks survive a rename."""
+    row = db.execute(
+        "select * from tasks where name = ? or key = ? order by name = ? desc limit 1",
+        (name, f"builtin:{name}", name),
+    ).fetchone()
+    if not row:
+        out.print(f"[red]no task named {name!r}; see `distill status`[/red]")
+        raise typer.Exit(2)
+    return row
+
+
+def live_run(db, tid: int):
+    """The run approved for this task, if it's live."""
+    row = db.execute(
+        "select r.* from events e join runs r on r.id = cast(e.detail as integer)"
+        " join tasks t on t.id = e.task_id"
+        " where e.task_id = ? and e.kind = 'approved' and t.status = 'live' order by e.id desc limit 1",
+        (tid,),
+    ).fetchone()
+    return row
+
+
+def install_hook(exe: str) -> Path:
+    """prepare-commit-msg in the current repo; never replaces someone else's hook."""
+    p = subprocess.run(
+        ["git", "rev-parse", "--git-path", "hooks/prepare-commit-msg"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if p.returncode:
+        raise RuntimeError("not inside a git repository")
+    path = Path(p.stdout.strip()).resolve()
+    if path.exists() and MARK not in path.read_text(errors="replace"):
+        raise RuntimeError(f"{path} already exists and isn't ours; not touching it")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(HOOK.format(mark=MARK, exe=shlex.quote(exe)))
+    path.chmod(0o755)
+    return path
+
+
+def _exe() -> str:
+    """Absolute path to this distill, so the hook works without PATH. Not resolved:
+    brew's bin symlink survives upgrades, the Cellar path doesn't."""
+    me = Path(sys.argv[0])
+    if me.name == "distill" and me.exists():
+        return str(me.absolute())
+    return shutil.which("distill") or "distill"
+
+
+def approve(
+    task: str,
+    hook: bool = typer.Option(False, "--hook", help="Also fill in commit messages in this git repo"),
+) -> None:
+    """Hand a task to the student."""
+    db = store.connect()
+    try:
+        t = _task(db, task)
+        e = evals.latest(db, t["id"])
+        if t["status"] != "live" and not (e and e["passed"]):
+            out.print(f"[red]{t['name']} isn't ready; see `distill eval {t['name']}`[/red]")
+            raise typer.Exit(1)
+        if hook and t["key"] != "builtin:commit-message":
+            out.print("[red]--hook is only for commit-message[/red]")
+            raise typer.Exit(2)
+        cur = live_run(db, t["id"])
+        if e and e["passed"] and (not cur or cur["id"] != e["run_id"]):  # new, or a newer tested run
+            with db:
+                db.execute("update tasks set status = 'live' where id = ?", (t["id"],))
+                evals.event(db, t["id"], "approved", str(e["run_id"]))
+        print(f"{t['name']} now runs on the student: distill run {t['name']} <input>")
+        if hook:
+            try:
+                path = install_hook(_exe())
+            except RuntimeError as err:
+                out.print(f"[red]{err}[/red]")
+                raise typer.Exit(1) from None
+            print(f"installed {path}")
+    finally:
+        db.close()
+
+
+def rollback(task: str) -> None:
+    """Hand a task back to the teacher."""
+    db = store.connect()
+    try:
+        t = _task(db, task)
+        if t["status"] != "live":
+            print(f"{t['name']} isn't live")
+            return
+        e = evals.latest(db, t["id"])
+        back = "ready" if e and e["passed"] else "training"  # still passing: can be approved again
+        with db:
+            db.execute("update tasks set status = ? where id = ?", (back, t["id"]))
+            evals.event(db, t["id"], "rolled_back")
+        print(f"{t['name']} is back on the teacher; its git hooks now do nothing")
+    finally:
+        db.close()
+
+
+def run(
+    task: str,
+    text: str = typer.Argument(None, help="Input (default: read stdin)"),
+    max_tokens: int = typer.Option(512, "--max-tokens"),
+) -> None:
+    """Run the student directly (used by git hooks and scripts)."""
+    os.environ["HF_HUB_OFFLINE"] = "1"  # the model is already downloaded; never phone home
+    from distill import engine
+
+    if text is None:
+        if sys.stdin.isatty():
+            out.print("[red]give the input as an argument or on stdin[/red]")
+            raise typer.Exit(2)
+        text = sys.stdin.read()
+    db = store.connect()
+    try:
+        t = _task(db, task)
+        r = live_run(db, t["id"])
+        if not r:
+            out.print(f"[red]{t['name']} isn't approved; see `distill status`[/red]")
+            raise typer.Exit(1)
+        msgs = train.shorten(text, engine.tokenizer(r["base_model"]))
+        print(engine.generate(r["base_model"], Path(r["adapter_path"]), msgs, max_tokens))
+    finally:
+        db.close()
