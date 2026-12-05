@@ -7,21 +7,19 @@ Everything runs on your machine: captures, training and the model.
 
 ## Quick start (Apple Silicon Mac)
 
-Needs Python 3.12+.
-
 ```bash
-pipx install 'distill[mlx] @ git+https://github.com/modelpath-dev/Distill'
+brew install modelpath-dev/tap/distill
 distill init
+distill start
 ```
+
+Without Homebrew (Python 3.12+):
+`uv tool install 'distill[mlx] @ git+https://github.com/modelpath-dev/Distill'`.
 
 `distill init` checks your machine, lets you pick a small model and precision,
 downloads it from Hugging Face and writes `~/.distill/config.yaml`.
 
-```bash
-distill start
-```
-
-This runs a capture proxy on `http://localhost:7777` (a launchd job) and offers to
+`distill start` runs a capture proxy on `http://localhost:7777` (a launchd job) and offers to
 point Claude Code (`ANTHROPIC_BASE_URL` in your shell profile) and Codex
 (`openai_base_url` in `~/.codex/config.toml`, backed up first) at it. Then use
 them as usual. Replies stream through untouched; each request and reply is
@@ -115,6 +113,7 @@ hook does nothing.
 | `distill approve <task> [--hook]` | Hand the task to the student |
 | `distill rollback <task>` | Hand the task back to the teacher |
 | `distill run <task> [input]` | Run the student directly (for hooks and scripts) |
+| `distill export <task> [-o dir]` | Write the trained model out as an mlx-lm model directory |
 
 Set `DISTILL_HOME` to keep config and data somewhere other than `~/.distill`.
 
@@ -123,6 +122,18 @@ Set `DISTILL_HOME` to keep config and data somewhere other than `~/.distill`.
 Secrets are replaced with `<SECRET_n>` before anything is written, using the
 [gitleaks](https://github.com/gitleaks/gitleaks) rule set (MIT). Raw captures
 are deleted after `retention_days` (90 by default).
+
+## Uninstall
+
+```bash
+distill stop              # stops the proxy and training job, restores shell and Codex config
+brew uninstall distill    # or: uv tool uninstall distill
+rm -rf ~/.distill         # captures, trained adapters, config
+```
+
+Downloaded base models stay in the Hugging Face cache (`~/.cache/huggingface`).
+A commit hook left behind by `approve --hook` does nothing once distill is gone;
+delete `.git/hooks/prepare-commit-msg` in that repo to remove it.
 
 ## License
 
