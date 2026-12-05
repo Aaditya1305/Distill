@@ -51,6 +51,30 @@ create table if not exists runs (
     n_train integer not null
 );
 
+create table if not exists evals (
+    id integer primary key,
+    run_id integer not null references runs(id),
+    created_at real not null,
+    match_score real not null,
+    base_match real not null,
+    format_valid real not null,
+    teacher_format real not null,
+    runs_ok real,
+    teacher_runs_ok real,
+    n_holdout integer not null,
+    passed integer not null,
+    reasons text not null,
+    samples_json text not null
+);
+
+create table if not exists events (
+    id integer primary key,
+    ts real not null,
+    task_id integer references tasks(id),
+    kind text not null,
+    detail text
+);
+
 create table if not exists centroids (
     task_id integer primary key references tasks(id),
     vec blob not null,

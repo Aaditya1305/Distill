@@ -8,7 +8,7 @@ ENGINES = ("mlx", "unsloth")
 PRECISIONS = ("4bit", "8bit")
 SOURCES = ("claude-code", "codex", "api")
 SCHEDULES = ("weekly", "nightly", "manual")
-JUDGES = ("teacher", "local", "embeddings")
+JUDGES = ("embeddings",)
 WHEN = ("idle_and_plugged_in", "always")
 
 
@@ -22,7 +22,7 @@ def path() -> Path:
 
 @dataclass
 class Ready:
-    match_score: float = 0.90
+    match_score: float = 0.50  # embedding similarity; the student must also beat the base model
     format_valid: float = 0.98
     runs_ok_delta: float = 0.05
 
@@ -39,7 +39,7 @@ class Config:
     min_examples: int = 100
     holdout_fraction: float = 0.15
     ready: Ready = field(default_factory=Ready)
-    judge: str = "teacher"
+    judge: str = "embeddings"
     notify: str = "macos"
     fallback: bool = True
     scrub_secrets: bool = True

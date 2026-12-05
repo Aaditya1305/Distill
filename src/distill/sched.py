@@ -48,6 +48,11 @@ def due(db: sqlite3.Connection, cfg: config.Config) -> tuple[bool, str]:
     ok = db.execute("select max(started_at) from runs where finished_at is not null").fetchone()[0] or 0
     if now - ok < PERIOD[cfg.train_schedule] and not retries(db, now):
         return False, f"last run was under a {cfg.train_schedule.removesuffix('ly')} ago"
+    return free(cfg)
+
+
+def free(cfg: config.Config) -> tuple[bool, str]:
+    """(ok, reason) for the idle-and-plugged-in rule, when it's on."""
     if cfg.train_when == "idle_and_plugged_in":
         if not on_ac():
             return False, "on battery"
