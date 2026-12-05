@@ -51,6 +51,7 @@ def status(db, tid):
 
 @pytest.fixture
 def fake_model(monkeypatch):
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")  # `run` sets it to 1; monkeypatch restores the original
     calls = []
     monkeypatch.setattr(
         engine, "tokenizer", lambda repo: type("T", (), {"encode": lambda s, t, **k: t.split()})()
