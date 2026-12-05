@@ -1,0 +1,291 @@
+import json
+
+import pytest
+from typer.testing import CliRunner
+
+from distill import config, sched, store, tasks, train
+from distill.cli import app
+
+
+def cap(db, text, answer="fix: x"):
+    req = {"model": "m", "messages": [{"role": "user", "content": text}]}
+    return store.add(
+        db, {"source": "t", "request": req, "response": {"content": [{"type": "text", "text": answer}]}}
+    )
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path))
+    cfg = config.Config(min_examples=10, holdout_fraction=0.2)
+    config.save(cfg)
+    db = store.connect()
+    yield db, cfg
+    db.close()
+
+
+class Tok:
+    """Word-level stand-in for a real tokenizer."""
+
+    def encode(self, text, add_special_tokens=False):
+        return text.split(" ")
+
+    def decode(self, ids):
+        return " ".join(ids)
+
+
+TOK = Tok()
+
+
+def fake_train(calls):
+    def f(repo, data, out, iters, log):
+        va = data / "valid.jsonl"
+        calls.append(
+            (repo, iters, (data / "train.jsonl").read_text(), va.read_text() if va.exists() else None)
+        )
+        (out / "adapters.safetensors").write_bytes(b"x")
+
+    return f
+
+
+def tid(db, name):
+    return db.execute("select id from tasks where name = ?", (name,)).fetchone()[0]
+
+
+def test_shorten_caps_prompt_tokens():
+    msgs = train.shorten("  Write a commit message " + "x " * 5000, TOK)
+    assert len(msgs) == 1 and msgs[0]["role"] == "user"
+    assert msgs[0]["content"].startswith("Write a commit message")
+    assert len(TOK.encode(msgs[0]["content"])) == train.PROMPT_TOKENS
+
+
+def test_fit_leaves_room_for_the_answer():
+    long_ans = "word " * 1000
+    huge_ans = "word " * 2000
+    got = train.fit([(1, "diff " * 3000, long_ans), (2, "short", huge_ans), (3, "short", "ok")], TOK)
+    assert [c for c, _, _ in got] == [1, 3]  # 2: the answer alone fills the window
+    p1 = len(TOK.encode(got[0][1][0]["content"]))
+    assert p1 + len(TOK.encode(long_ans)) <= train.SEQ - train.OVERHEAD
+    assert got[1][1][0]["content"] == "short"
+
+
+def test_duplicates_across_splits_stay_out_of_training(env):
+    db, _ = env
+    for _ in range(30):  # identical captures land in both splits
+        cap(db, "Write a commit message for the same diff", "fix: same")
+    cap(db, "Write a commit message for another diff", "fix: other")
+    tasks.group(db, 0.5)
+    t = tid(db, "commit-message")
+    tr = {(x, a) for _, x, a in train.examples(db, t, "train")}
+    ho = {(x, a) for _, x, a in train.examples(db, t, "holdout")}
+    assert ("Write a commit message for the same diff", "fix: same") in ho
+    assert not tr & ho
+
+
+def test_examples_train_split_only_deduped(env):
+    db, cfg = env
+    for i in range(40):
+        cap(db, f"Write a commit message for change {i}", f"fix: change {i}")
+    cap(db, "Write a commit message for change 0", "fix: change 0")  # duplicate
+    cap(db, "Write a commit message for nothing", "")  # empty answer
+    tasks.group(db, cfg.holdout_fraction)
+    t = tid(db, "commit-message")
+    tr, ho = train.examples(db, t, "train"), train.examples(db, t, "holdout")
+    assert not {c for c, _, _ in tr} & {c for c, _, _ in ho}
+    assert len(tr) + len(ho) == 40  # the duplicate and the empty answer are dropped
+    assert all(a for _, _, a in tr)
+
+
+def test_run_skips_below_min_unless_forced(env):
+    db, cfg = env
+    for i in range(5):
+        cap(db, f"Write a commit message for {i}")
+    tasks.group(db, cfg.holdout_fraction)
+    calls = []
+    t = tid(db, "commit-message")
+    assert train.run(db, cfg, t, train_fn=fake_train(calls), log=lambda s: None, tok=TOK) is None
+    assert calls == []
+    assert train.run(db, cfg, t, force=True, train_fn=fake_train(calls), log=lambda s: None, tok=TOK)
+    assert len(calls) == 1
+    assert calls[0][3] is None  # too few for a validation set: no valid.jsonl at all
+
+
+def test_run_writes_data_and_records_run(env):
+    db, cfg = env
+    for i in range(60):
+        cap(db, f"Write a commit message for change {i}", f"fix: change {i}")
+    tasks.group(db, cfg.holdout_fraction)
+    t = tid(db, "commit-message")
+    calls = []
+    rid = train.run(db, cfg, t, train_fn=fake_train(calls), log=lambda s: None, tok=TOK)
+    repo, iters, tr, va = calls[0]
+    assert repo == "mlx-community/Qwen3-4B-Instruct-2507-4bit"
+    rows = [json.loads(x) for x in (tr + (va or "")).splitlines()]
+    n_train = len(train.examples(db, t, "train"))
+    assert len(rows) == n_train
+    assert len(va.splitlines()) == n_train // 10
+    assert rows[0]["messages"][0]["role"] == "user" and rows[0]["messages"][1]["role"] == "assistant"
+    holdout = {a for _, _, a in train.examples(db, t, "holdout")}
+    assert not holdout & {r["messages"][1]["content"] for r in rows}
+    assert iters == train.iters(n_train - n_train // 10)
+    run = db.execute("select * from runs where id = ?", (rid,)).fetchone()
+    assert run["finished_at"] and run["n_train"] == n_train
+    assert db.execute("select status from tasks where id = ?", (t,)).fetchone()[0] == "training"
+
+
+def test_failed_training_leaves_run_unfinished(env):
+    db, cfg = env
+    for i in range(20):
+        cap(db, f"Write a commit message for {i}")
+    tasks.group(db, cfg.holdout_fraction)
+
+    def boom(*a):
+        raise RuntimeError("training failed")
+
+    with pytest.raises(RuntimeError):
+        train.run(db, cfg, tid(db, "commit-message"), train_fn=boom, log=lambda s: None, tok=TOK)
+    assert db.execute("select finished_at from runs").fetchone()[0] is None
+
+
+def test_auto_only_retrains_on_new_data(env, monkeypatch):
+    db, cfg = env
+    for i in range(30):
+        cap(db, f"Write a commit message for {i}", f"fix {i}")
+    cap(db, "x", "y")  # an agent step: never trained
+    db.execute(
+        "update captures set response_json = ? where id = (select max(id) from captures)",
+        (json.dumps({"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}),),
+    )
+    db.commit()
+    calls = []
+    monkeypatch.setattr(train.engine, "train", fake_train(calls))
+    quiet = {"log": lambda s: None, "tok": TOK}
+    assert len(train.auto(db, cfg, **quiet)) == 1
+    assert train.auto(db, cfg, **quiet) == []
+    for i in range(30, 45):
+        cap(db, f"Write a commit message for {i}", f"fix {i}")
+    assert len(train.auto(db, cfg, **quiet)) == 1
+    cfg.precision = "8bit"  # new base model: retrain even with the same data
+    assert len(train.auto(db, cfg, **quiet)) == 1
+    cfg.model = "phi-4-mini"
+    assert len(train.auto(db, cfg, **quiet)) == 1
+    assert train.auto(db, cfg, **quiet) == []
+    assert len(calls) == 4
+
+
+def test_auto_skips_task_that_just_failed(env, monkeypatch):
+    db, cfg = env
+    for i in range(20):
+        cap(db, f"Write a commit message for {i}", f"fix {i}")
+    tasks.group(db, cfg.holdout_fraction)
+    db.execute(
+        "insert into runs (task_id, base_model, precision, adapter_path, started_at, n_train)"
+        " values (1, 'm', '4bit', '', strftime('%s','now') - 60, 1)"
+    )
+    db.commit()
+    monkeypatch.setattr(train.engine, "train", fake_train([]))
+    assert train.auto(db, cfg, log=lambda s: None, tok=TOK) == []
+
+
+def test_auto_keeps_going_after_a_failed_task(env, monkeypatch):
+    db, cfg = env
+    for i in range(20):
+        cap(db, f"Write a commit message for {i}", f"fix {i}")
+        cap(db, f"Write unit tests for f{i}", f"def test_{i}(): pass")
+    seen = []
+
+    def flaky(repo, data, out, iters, log):
+        seen.append(out)
+        if len(seen) == 1:
+            raise RuntimeError("training failed")
+
+    monkeypatch.setattr(train.engine, "train", flaky)
+    assert len(train.auto(db, cfg, log=lambda s: None, tok=TOK)) == 1
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize(
+    ("schedule", "last_age", "ac", "idle", "ok"),
+    [
+        ("manual", 1e9, True, 1e9, False),
+        ("nightly", 3600, True, 1e9, False),
+        ("nightly", 90000, False, 1e9, False),
+        ("nightly", 90000, True, 60, False),
+        ("nightly", 90000, True, 1e9, True),
+        ("weekly", 90000, True, 1e9, False),
+        ("weekly", 8 * 86400, True, 1e9, True),
+    ],
+)
+def test_due(env, monkeypatch, schedule, last_age, ac, idle, ok):
+    db, cfg = env
+    cfg.train_schedule = schedule
+    cap(db, "x")
+    tasks.group(db, 0.1)
+    db.execute(
+        "insert into runs (task_id, base_model, precision, adapter_path, started_at, finished_at, n_train)"
+        " values (1, 'm', '4bit', '', strftime('%s','now') - ?, 1, 1)",
+        (last_age,),
+    )
+    monkeypatch.setattr(sched, "on_ac", lambda: ac)
+    monkeypatch.setattr(sched, "idle_secs", lambda: idle)
+    assert sched.due(db, cfg)[0] is ok
+
+
+def test_retry_is_per_task(env, monkeypatch):
+    db, cfg = env
+    cfg.train_schedule, cfg.train_when = "weekly", "always"
+    cap(db, "Write a commit message for x")
+    cap(db, "Write unit tests for f")
+    tasks.group(db, 0.1)
+    a, b = tid(db, "commit-message"), tid(db, "unit-test")
+
+    def runs(*rows):
+        db.execute("delete from runs")
+        for task, age, finished in rows:
+            db.execute(
+                "insert into runs (task_id, base_model, precision, adapter_path, started_at, finished_at, n_train)"
+                " values (?, 'm', '4bit', '', strftime('%s','now') - ?, ?, 1)",
+                (task, age, 1 if finished else None),
+            )
+
+    now = __import__("time").time()
+    runs((a, 7 * 3600, True), (b, 8 * 3600, False))  # a's success doesn't block b's retry
+    assert sched.due(db, cfg)[0]
+    assert not sched.failed_recently(db, b, now)
+    runs((a, 7 * 3600, True), (b, 3600, False))
+    assert not sched.due(db, cfg)[0]
+    assert sched.failed_recently(db, b, now) and not sched.failed_recently(db, a, now)
+    runs((b, 9 * 3600, False), (b, 8 * 3600, True))  # failed, then succeeded: nothing to retry
+    assert not sched.due(db, cfg)[0]
+
+
+def test_lock_blocks_a_second_training(env):
+    from distill.cli import train as cli
+
+    with cli.lock() as first:
+        assert first
+        r = CliRunner().invoke(app, ["train"])
+        assert "already running" in r.output
+    with cli.lock() as again:
+        assert again
+
+
+def test_due_ignores_power_when_rule_off(env, monkeypatch):
+    db, cfg = env
+    cfg.train_schedule, cfg.train_when = "nightly", "always"
+    monkeypatch.setattr(sched, "on_ac", lambda: False)
+    assert sched.due(db, cfg)[0]
+
+
+def test_cli_train_rejects_unknown_and_other(env):
+    db, _ = env
+    cap(db, "x")
+    db.execute(
+        "update captures set response_json = ?",
+        (json.dumps({"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}),),
+    )
+    db.commit()
+    r = CliRunner().invoke(app, ["train", "nope"])
+    assert r.exit_code == 2
+    r = CliRunner().invoke(app, ["train", "other"])
+    assert r.exit_code == 2 and "never trained" in r.output

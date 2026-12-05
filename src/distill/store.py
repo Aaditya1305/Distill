@@ -40,6 +40,17 @@ create table if not exists splits (
     split text not null check (split in ('train', 'holdout'))
 );
 
+create table if not exists runs (
+    id integer primary key,
+    task_id integer not null references tasks(id),
+    base_model text not null,
+    precision text not null,
+    adapter_path text not null,
+    started_at real not null,
+    finished_at real,
+    n_train integer not null
+);
+
 create table if not exists centroids (
     task_id integer primary key references tasks(id),
     vec blob not null,
