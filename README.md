@@ -13,6 +13,10 @@ distill init
 distill start
 ```
 
+Always install with the full name `modelpath-dev/tap/distill`: Homebrew only
+trusts a third-party tap's formula when you name it, and forgets that on
+uninstall.
+
 Without Homebrew (Python 3.12+):
 `uv tool install 'distill[mlx] @ git+https://github.com/modelpath-dev/Distill'`.
 
