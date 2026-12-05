@@ -1,0 +1,83 @@
+import json
+import time
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from distill import config, prompt, store, tasks
+
+app = typer.Typer(no_args_is_help=True, help="Manage task types.")
+out = Console()
+
+MIN_SHOWN = 3  # smaller clusters are lumped together in status
+
+
+def _example(db, tid: int) -> str:
+    row = db.execute(
+        "select request_json from captures where task_id = ? order by id limit 1", (tid,)
+    ).fetchone()
+    text = prompt.instruction(json.loads(row[0])) if row else ""
+    text = " ".join(text.split())
+    return text[:50] + ("…" if len(text) > 50 else "")
+
+
+def _state(name: str, n: int, need: int) -> str:
+    if name == tasks.OTHER:
+        return "stays on teacher"
+    if n < need:
+        return f"collecting (needs {need})"
+    return "ready to train"
+
+
+def status() -> None:
+    """Task types, example counts and readiness."""
+    cfg = config.load()
+    db = store.connect()
+    try:
+        tasks.group(db, cfg.holdout_fraction)
+        total, first = db.execute("select count(*), min(ts) from captures").fetchone()
+        if not total:
+            out.print("No captures yet. Run `distill start` and use Claude Code or Codex as usual.")
+            return
+        days = max(1, round((time.time() - first) / 86400))
+        out.print(f"Captured: {total:,} tasks over {days} days · model: {cfg.model} ({cfg.precision})\n")
+
+        rows = db.execute(
+            "select t.id, t.name, t.detector, count(c.id) n from tasks t join captures c on c.task_id = t.id "
+            "group by t.id order by t.name = 'other', n desc"
+        ).fetchall()
+        t = Table(box=None)
+        for col in ("Task type", "Examples", "Match", "Status"):
+            t.add_column(col)
+        small = [r for r in rows if r["detector"] == "cluster" and r["n"] < MIN_SHOWN]
+        for r in rows:
+            if r in small:
+                continue
+            name = r["name"]
+            if r["detector"] == "cluster":
+                name += f'  (e.g. "{_example(db, r["id"])}")'
+            elif r["name"] == tasks.OTHER:
+                name += " (complex)"
+            t.add_row(name, str(r["n"]), "—", _state(r["name"], r["n"], cfg.min_examples))
+        if small:
+            t.add_row(
+                f"unsorted ({len(small)} small clusters)", str(sum(r["n"] for r in small)), "—", "collecting"
+            )
+        out.print(t)
+    finally:
+        db.close()
+
+
+@app.command("rename")
+def rename(old: str, new: str) -> None:
+    """Give a task type a readable name, e.g. `distill tasks rename cluster-7 session-title`."""
+    db = store.connect()
+    try:
+        tasks.rename(db, old, new)
+    except ValueError as e:
+        out.print(f"[red]{e}[/red]")
+        raise typer.Exit(2) from None
+    finally:
+        db.close()
+    out.print(f"renamed {old} → {new}")

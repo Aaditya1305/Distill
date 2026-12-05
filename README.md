@@ -31,6 +31,17 @@ Codex only goes through the proxy when it's logged in with an API key.
 
 `distill stop` stops the proxy and undoes both config changes.
 
+```bash
+distill status
+```
+
+Groups what's been captured into task types and shows how many examples each
+has. Common chores (commit messages, PR descriptions, docstrings, unit tests,
+lint fixes, explanations) are detected directly; everything else is clustered by
+a small local embedding model and shows up as `cluster-N` until you name it with
+`distill tasks rename cluster-N <name>`. Steps of multi-step agent sessions are
+grouped as `other` and never trained on.
+
 ## Commands
 
 | Command | What it does |
@@ -40,6 +51,8 @@ Codex only goes through the proxy when it's logged in with an API key.
 | `distill model set <key>` | Switch model (catalog key or `org/repo`) |
 | `distill start` | Start the capture proxy and hook up Claude Code / Codex |
 | `distill stop` | Stop the proxy and restore their config |
+| `distill status` | Task types, example counts, readiness |
+| `distill tasks rename <old> <new>` | Name a task type |
 
 Set `DISTILL_HOME` to keep config and data somewhere other than `~/.distill`.
 
