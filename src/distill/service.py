@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from distill import config
 LABEL = "dev.distill.proxy"
 TRAINER = "dev.distill.train"
 MARK = "# added by distill"
+EXIT_SECS = 10
 
 
 def plist_path(label: str = LABEL) -> Path:
@@ -40,6 +42,7 @@ def _load(label: str, args: list[str], log: str, **extra) -> Path:
         "EnvironmentVariables": {"DISTILL_HOME": str(config.home())},
         "StandardOutPath": str(config.home() / log),
         "StandardErrorPath": str(config.home() / log),
+        "ExitTimeOut": EXIT_SECS,  # then launchd kills it, so unload's wait is bounded
         **extra,
     }
     p = plist_path(label)
@@ -47,7 +50,9 @@ def _load(label: str, args: list[str], log: str, **extra) -> Path:
     config.home().mkdir(parents=True, exist_ok=True)
     p.write_bytes(plistlib.dumps(job))
     unload(label, quiet=True)
-    subprocess.run(["launchctl", "bootstrap", _domain(), str(p)], check=True)
+    r = _launchctl("bootstrap", _domain(), str(p))
+    if r.returncode:
+        raise RuntimeError(f"launchctl couldn't load {label}: {r.stderr.strip() or r.returncode}")
     return p
 
 
@@ -69,10 +74,26 @@ def install_trainer() -> Path:
     )
 
 
+def _launchctl(*args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["launchctl", *args], capture_output=True, text=True, check=False, timeout=10)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"launchctl {args[0]} isn't responding") from None
+
+
+def _loaded(label: str) -> bool:
+    return _launchctl("print", f"{_domain()}/{label}").returncode == 0
+
+
 def unload(label: str = LABEL, quiet: bool = False) -> None:
-    r = subprocess.run(
-        ["launchctl", "bootout", f"{_domain()}/{label}"], capture_output=True, text=True, check=False
-    )
+    """Stop the job and wait until it's gone: bootout returns while the old
+    process is still exiting, and loading it again before then fails (error 5)."""
+    r = _launchctl("bootout", f"{_domain()}/{label}")
+    end = time.monotonic() + EXIT_SECS + 5
+    while _loaded(label):
+        if time.monotonic() > end:
+            raise RuntimeError(f"{label} is still stopping; try again in a few seconds")
+        time.sleep(0.2)
     if r.returncode and not quiet:
         raise RuntimeError(r.stderr.strip() or "service not running")
 

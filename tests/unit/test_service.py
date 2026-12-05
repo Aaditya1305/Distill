@@ -269,3 +269,109 @@ def test_start_asks_apps_for_old_configs_and_stop_cleans_old_shell_line(claude, 
     assert config.load().apps == ["terminal", "t3"]
     assert CliRunner().invoke(app, ["stop"]).exit_code == 0
     assert "ANTHROPIC_BASE_URL" not in rc.read_text()
+
+
+def test_reload_waits_for_the_old_job_to_exit(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(service, "plist_path", lambda label=service.LABEL: tmp_path / f"{label}.plist")
+    monkeypatch.setattr(service.time, "sleep", lambda s: None)
+    calls, exiting = [], [2]  # the old proxy takes two checks to exit
+
+    def run(cmd, **k):
+        calls.append(cmd[1])
+        if cmd[1] == "print":
+            exiting[0] -= 1
+            rc = 0 if exiting[0] >= 0 else 113
+        elif cmd[1] == "bootstrap":
+            rc = 5 if exiting[0] >= 0 else 0  # launchd's "Input/output error" while still exiting
+        else:
+            rc = 0
+        return subprocess.CompletedProcess(cmd, rc, "", "Bootstrap failed: 5" if rc == 5 else "")
+
+    monkeypatch.setattr(service.subprocess, "run", run)
+    service.install(7777)
+    assert calls == ["bootout", "print", "print", "print", "bootstrap"]
+
+
+def test_failed_load_is_a_clear_error(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(service, "plist_path", lambda label=service.LABEL: tmp_path / f"{label}.plist")
+    monkeypatch.setattr(service, "unload", lambda *a, **k: None)
+    monkeypatch.setattr(
+        service.subprocess,
+        "run",
+        lambda cmd, **k: subprocess.CompletedProcess(cmd, 5, "", "Bootstrap failed: 5"),
+    )
+    with pytest.raises(RuntimeError, match="couldn't load dev.distill.proxy"):
+        service.install(7777)
+
+
+def test_never_loads_over_a_job_that_wont_exit(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(service, "plist_path", lambda label=service.LABEL: tmp_path / f"{label}.plist")
+    clock = iter(range(1000))
+    monkeypatch.setattr(service.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(service.time, "sleep", lambda s: None)
+    calls = []
+
+    def run(cmd, **k):
+        calls.append(cmd[1])
+        return subprocess.CompletedProcess(cmd, 0, "", "")  # `print` keeps finding it
+
+    monkeypatch.setattr(service.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="still stopping"):
+        service.install(7777)
+    assert "bootstrap" not in calls
+
+
+def test_hung_launchctl_is_an_error(monkeypatch):
+    import subprocess
+
+    def hang(cmd, **k):
+        raise subprocess.TimeoutExpired(cmd, k["timeout"])
+
+    monkeypatch.setattr(service.subprocess, "run", hang)
+    with pytest.raises(RuntimeError, match="isn't responding"):
+        service.unload(quiet=True)
+
+
+def test_start_explains_a_proxy_that_wont_load(claude, mocked_start, monkeypatch):
+    from typer.testing import CliRunner
+
+    from distill import config
+    from distill.cli import app
+
+    config.save(config.Config(apps=["terminal"], train_schedule="manual"))
+
+    def fail(port):
+        raise RuntimeError("launchctl couldn't load dev.distill.proxy: Bootstrap failed: 5")
+
+    monkeypatch.setattr(service, "install", fail)
+    r = CliRunner().invoke(app, ["start", "--yes"])
+    out = " ".join(r.output.split())
+    assert r.exit_code == 1 and "Bootstrap failed: 5" in out and "distill stop" in out
+    assert not claude.exists()  # nothing pointed at a proxy that isn't there
+
+
+def test_start_carries_on_when_only_the_trainer_fails(claude, mocked_start, monkeypatch):
+    from typer.testing import CliRunner
+
+    from distill import config
+    from distill.cli import app
+
+    config.save(config.Config(apps=["terminal"], capture=["claude-code"]))
+
+    def fail():
+        raise RuntimeError("launchctl couldn't load dev.distill.train: Bootstrap failed: 5")
+
+    monkeypatch.setattr(service, "install_trainer", fail)
+    r = CliRunner().invoke(app, ["start", "--yes"])
+    assert r.exit_code == 0, r.output
+    assert "dev.distill.train" in r.output
+    assert json.loads(claude.read_text())["env"]["ANTHROPIC_BASE_URL"] == "http://localhost:7777"

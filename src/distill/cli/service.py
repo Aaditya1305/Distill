@@ -64,14 +64,26 @@ def start(
         )
         raise typer.Exit(1)
 
-    service.install(port)
+    try:
+        service.install(port)
+    except RuntimeError as e:
+        out.print(f"[red]{e}[/red]")
+        out.print(
+            "The proxy isn't running, but Claude Code / Codex may still point at it.\n"
+            "Run `distill start` again, or `distill stop` to point them back at the provider."
+        )
+        raise typer.Exit(1) from None
     if not wait_up(port):
         out.print(f"[red]proxy didn't come up; see {config.home() / 'proxy.log'}[/red]")
         raise typer.Exit(1)
     out.print(f"capture proxy running on http://localhost:{port}")
     if cfg.train_schedule != "manual":
-        service.install_trainer()
-        out.print(f"training scheduled {cfg.train_schedule} ({cfg.train_when.replace('_', ' ')})")
+        try:
+            service.install_trainer()
+        except RuntimeError as e:
+            out.print(f"[red]{e}[/red]")
+        else:
+            out.print(f"training scheduled {cfg.train_schedule} ({cfg.train_when.replace('_', ' ')})")
 
     if not cfg.apps and not yes:
         cfg.apps = ask_apps()
