@@ -40,6 +40,7 @@ def test_unknown_key(tmp_path):
         "ready: {match_score: 1.5}",
         "train_schedule: hourly",
         "judge: human",
+        "train_when: sometimes",
     ],
 )
 def test_bad_values(tmp_path, body):

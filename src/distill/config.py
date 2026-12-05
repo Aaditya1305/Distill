@@ -9,6 +9,7 @@ PRECISIONS = ("4bit", "8bit")
 SOURCES = ("claude-code", "codex", "api")
 SCHEDULES = ("weekly", "nightly", "manual")
 JUDGES = ("teacher", "local", "embeddings")
+WHEN = ("idle_and_plugged_in", "always")
 
 
 def home() -> Path:
@@ -54,6 +55,8 @@ class Config:
             bad("engine", self.engine)
         if self.train_schedule not in SCHEDULES:
             bad("train_schedule", self.train_schedule)
+        if self.train_when not in WHEN:
+            bad("train_when", self.train_when)
         if self.judge not in JUDGES:
             bad("judge", self.judge)
         for s in self.capture:
