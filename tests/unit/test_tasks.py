@@ -1,0 +1,251 @@
+import numpy as np
+import pytest
+from typer.testing import CliRunner
+
+from distill import config, store, tasks
+from distill.cli import app
+
+
+def anth(text, system="", **extra):
+    return {"model": "m", "system": system, "messages": [{"role": "user", "content": text}], **extra}
+
+
+# hand-labelled instructions -> expected detector (None = no built-in match)
+LABELLED = [
+    ("Write a commit message for the staged changes", "commit-message"),
+    ("generate a concise commit msg for this diff:\n+def f(): pass", "commit-message"),
+    ("Commit message for the following diff", "commit-message"),
+    ("Please suggest a good conventional commit message", "commit-message"),
+    ("Draft a PR description for these changes", "pr-description"),
+    ("write the pull request body summarising the commits", "pr-description"),
+    ("Add docstrings to every public function in utils.py", "docstring"),
+    ("write a docstring for this function", "docstring"),
+    ("Write unit tests for parse_date", "unit-test"),
+    ("add tests for the retry helper", "unit-test"),
+    ("Fix the mypy errors in models.py", "lint-fix"),
+    ("fix these eslint warnings", "lint-fix"),
+    ("Fix the type errors reported by pyright", "lint-fix"),
+    ("Explain this regex", "explain"),
+    ("What does this function do?", "explain"),
+    ("Summarize the following file", "explain"),
+    ("Add a REST endpoint for users", None),
+    ("Why is the commit hook failing?", None),
+    ("rename the tests folder", None),
+    ("The docstring style guide says what?", None),
+    ("I committed the message already, now push", None),
+    ("refactor the payment module", None),
+    ("can you run the tests", None),
+    ("what does pytest -x mean", None),
+    ("please write a commit message for this", "commit-message"),
+    ("Explain how to write a commit message", "explain"),
+    ("Write tests for the commit message parser", "unit-test"),
+    ("Don't write a commit message, just stage it", None),
+    ("never add docstrings here", None),
+    ("I want you to fix the bug, not the lint errors", None),
+    ("Write no docstrings for this function", None),
+    ("Fix everything except lint errors", None),
+    ("add missing docstrings", "docstring"),
+    ("fix all remaining mypy errors", "lint-fix"),
+]
+
+
+@pytest.mark.parametrize(("text", "want"), LABELLED)
+def test_detectors(text, want):
+    assert tasks.detect(anth(text)) == want
+
+
+def test_detector_ignores_system_reminders():
+    text = "<system-reminder>write a commit message</system-reminder>\nrefactor the payment module"
+    assert tasks.detect(anth(text)) is None
+
+
+@pytest.mark.parametrize(
+    ("req", "resp"),
+    [
+        (  # anthropic: tool_result in history
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}],
+                    }
+                ]
+            },
+            {"content": [{"type": "text", "text": "done"}]},
+        ),
+        (anth("fix it"), {"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}),
+        ({"messages": [{"role": "tool", "content": "x"}]}, {"choices": [{"message": {"content": "y"}}]}),
+        (anth("go"), {"choices": [{"message": {"tool_calls": [{"id": "x"}]}}]}),
+        ({"input": [{"type": "function_call_output", "output": "1"}]}, {"output_text": "z"}),
+        ({"input": "go"}, {"output": [{"type": "function_call", "name": "shell"}]}),
+        ({"input": "go"}, {"output": [{"type": "custom_tool_call", "name": "apply_patch"}]}),
+        ({"input": [{"type": "custom_tool_call_output", "output": "ok"}]}, {"output_text": "z"}),
+    ],
+)
+def test_agentic(req, resp):
+    from distill import prompt
+
+    assert prompt.agentic(req, resp)
+
+
+def test_not_agentic():
+    from distill import prompt
+
+    assert not prompt.agentic(
+        anth("Write a commit message"), {"content": [{"type": "text", "text": "fix: x"}]}
+    )
+
+
+def test_holdout_is_stable_and_near_fraction():
+    picks = [tasks.holdout(i, 0.15) for i in range(1, 5001)]
+    assert picks == [tasks.holdout(i, 0.15) for i in range(1, 5001)]
+    assert 0.13 < sum(picks) / len(picks) < 0.17
+
+
+def fake_embed(texts):
+    # one axis per "kind" of call, so similar prompts land together
+    kinds = ["naming a coding session", "bash command prefix", "summarize the conversation"]
+    out = []
+    for t in texts:
+        v = np.array([1.0 if k in t else 0.0 for k in kinds] + [0.01])
+        out.append(v)
+    return np.array(out)
+
+
+@pytest.fixture
+def db(tmp_path):
+    d = store.connect(tmp_path / "d.db")
+    yield d
+    d.close()
+
+
+def add(db, req, resp=None):
+    return store.add(db, {"source": "claude-code", "request": req, "response": resp or {"content": "ok"}})
+
+
+def names(db):
+    return dict(
+        db.execute(
+            "select c.id, t.name from captures c join tasks t on t.id = c.task_id order by c.id"
+        ).fetchall()
+    )
+
+
+def test_group_routes_and_clusters(db):
+    title = "You are naming a coding session so the user can pick it out"
+    tools = {"tools": [{"name": "Bash"}]}
+    a = add(db, anth("Write a commit message for this diff", system="You are an agent", **tools))
+    q = add(db, anth("<session>Write a commit message</session>", system=title))
+    b = add(db, anth("<session>hi</session>", system=title))
+    c = add(db, anth("<session>bye</session>", system=title))
+    d = add(db, anth("ls -la", system="Detect the bash command prefix"))
+    e = add(db, anth("x"), {"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]})
+    assert tasks.group(db, 0.15, fake_embed) == 6
+    got = names(db)
+    assert got[a] == "commit-message"
+    assert got[e] == "other"
+    assert got[b] == got[c] == got[q] != got[d]
+    assert got[b].startswith("cluster-")
+
+    # later captures join the existing cluster; nothing is regrouped
+    f = add(db, anth("<session>later</session>", system=title))
+    assert tasks.group(db, 0.15, fake_embed) == 1
+    assert names(db)[f] == got[b]
+    assert tasks.group(db, 0.15, fake_embed) == 0
+
+
+def test_splits_fixed_after_rename(db):
+    ids = [add(db, anth("Write unit tests for f")) for _ in range(40)]
+    tasks.group(db, 0.5, fake_embed)
+    before = dict(db.execute("select capture_id, split from splits").fetchall())
+    assert set(before) == set(ids)
+    assert set(before.values()) == {"train", "holdout"}
+    tasks.rename(db, "unit-test", "tests")
+    assert dict(db.execute("select capture_id, split from splits").fetchall()) == before
+
+
+def test_rename_rules(db):
+    add(db, anth("Write unit tests for f"))
+    add(db, anth("x"), {"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]})
+    tasks.group(db, 0.15, fake_embed)
+    for old, new in [("unit-test", "Bad Name"), ("other", "x"), ("nope", "y"), ("unit-test", "other")]:
+        with pytest.raises(ValueError):
+            tasks.rename(db, old, new)
+    tasks.rename(db, "unit-test", "tests-for-f")
+    assert set(names(db).values()) == {"tests-for-f", "other"}
+
+
+def test_status_cli(tmp_path, monkeypatch):
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path))
+    monkeypatch.setattr(tasks, "embed", fake_embed)
+    config.save(config.Config(min_examples=3))
+    db = store.connect()
+    for _ in range(4):
+        add(db, anth("Write a commit message"))
+    add(db, anth("Explain this"))
+    add(db, anth("x"), {"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]})
+    db.close()
+    r = CliRunner().invoke(app, ["status"])
+    assert r.exit_code == 0, r.output
+    lines = {ln.split()[0]: ln for ln in r.output.splitlines() if ln.strip()}
+    assert "4" in lines["commit-message"] and "ready to train" in lines["commit-message"]
+    assert "collecting (needs 3)" in lines["explain"]
+    assert "stays on teacher" in lines["other"]
+
+
+def test_agent_requests_cluster_by_instruction():
+    agent = {"system": "You are a coding agent " * 50, "tools": [{"name": "Bash"}]}
+    a = tasks.key(anth("Name three colors", **agent))
+    b = tasks.key(anth("What is 17*3?", **agent))
+    assert a == "Name three colors" and b == "What is 17*3?"
+    title = tasks.key(anth("<session>x</session>", system="You are naming a coding session"))
+    assert title.startswith("You are naming a coding session")
+
+
+def test_rename_keeps_routing(db):
+    add(db, anth("Write unit tests for f"))
+    tasks.group(db, 0.15, fake_embed)
+    tasks.rename(db, "unit-test", "my-tests")
+    cid = add(db, anth("Write unit tests for g"))
+    tasks.group(db, 0.15, fake_embed)
+    assert names(db)[cid] == "my-tests"
+    assert db.execute("select count(*) from tasks").fetchone()[0] == 1
+    tasks.rename(db, "my-tests", "unit-test")  # a built-in may take its own name back
+
+
+def test_cluster_cant_take_builtin_name(db):
+    add(db, anth("<session>x</session>", system="You are naming a coding session"))
+    tasks.group(db, 0.15, fake_embed)
+    with pytest.raises(ValueError, match="reserved"):
+        tasks.rename(db, "cluster-1", "commit-message")
+
+
+def test_group_survives_concurrent_changes(db, tmp_path):
+    title = "You are naming a coding session"
+    a = add(db, anth("<session>a</session>", system=title))
+    b = add(db, anth("<session>b</session>", system=title))
+    c = add(db, anth("<session>c</session>", system=title))
+    other = store.connect(tmp_path / "d.db")
+
+    def emb(texts):
+        # while we embed (no lock held), retention deletes a and another run groups b
+        other.execute("delete from captures where id = ?", (a,))
+        other.execute("insert into tasks (key, name, detector, created_at) values ('x', 'x', 'cluster', 0)")
+        other.execute(
+            "update captures set task_id = (select id from tasks where key = 'x') where id = ?", (b,)
+        )
+        other.commit()
+        return fake_embed(texts)
+
+    assert tasks.group(db, 0.15, emb) == 1
+    assert names(db) == {b: "x", c: "cluster-2"}  # "x" counts as cluster 1
+    assert db.execute("select count(*) from tasks").fetchone()[0] == 2
+    assert [r[0] for r in db.execute("select n from centroids")] == [1]
+    other.close()
+
+
+def test_group_in_batches(db, monkeypatch):
+    monkeypatch.setattr(tasks, "BATCH", 7)
+    ids = [add(db, anth("Write unit tests for f")) for _ in range(30)]
+    assert tasks.group(db, 0.15, fake_embed) == 30
+    assert set(names(db)) == set(ids)

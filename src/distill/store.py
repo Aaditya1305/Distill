@@ -24,6 +24,27 @@ create table if not exists captures (
 );
 create index if not exists captures_ts on captures(ts);
 create index if not exists captures_task on captures(task_id);
+
+create table if not exists tasks (
+    id integer primary key,
+    key text not null unique,
+    name text not null unique,
+    detector text not null,
+    created_at real not null,
+    status text not null default 'collecting'
+);
+
+create table if not exists splits (
+    capture_id integer primary key references captures(id) on delete cascade,
+    task_id integer not null references tasks(id),
+    split text not null check (split in ('train', 'holdout'))
+);
+
+create table if not exists centroids (
+    task_id integer primary key references tasks(id),
+    vec blob not null,
+    n integer not null
+);
 """
 
 
@@ -37,6 +58,7 @@ def connect(p: Path | None = None) -> sqlite3.Connection:
     db = sqlite3.connect(p, timeout=10)
     db.row_factory = sqlite3.Row
     db.execute("pragma journal_mode=wal")
+    db.execute("pragma foreign_keys=on")
     db.executescript(SCHEMA)
     return db
 
