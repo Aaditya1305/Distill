@@ -206,6 +206,16 @@ def _commit(db: sqlite3.Connection, routed: dict, ids: list[int], vecs, frac: fl
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 
 
+def teacher(db: sqlite3.Connection, tid: int) -> str:
+    """The cloud model(s) that answered this task, most used first."""
+    rows = db.execute(
+        "select model from captures where task_id = ? and model is not null"
+        " group by model order by count(*) desc limit 2",
+        (tid,),
+    ).fetchall()
+    return " / ".join(r[0] for r in rows) or "the cloud model"
+
+
 def rename(db: sqlite3.Connection, old: str, new: str) -> None:
     if not NAME.match(new):
         raise ValueError("names are lowercase letters, digits and dashes")

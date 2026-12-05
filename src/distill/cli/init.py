@@ -10,7 +10,7 @@ out = Console()
 
 TOS = (
     "Note: some providers' terms limit training other models on their outputs. "
-    "Check your provider's terms before approving a student."
+    "Check your provider's terms before handing a task to a local model."
 )
 
 

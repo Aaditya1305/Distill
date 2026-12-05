@@ -1,4 +1,4 @@
-"""Hand a task to the student (approve), give it back (rollback), and run it."""
+"""Hand a task to the local model (approve), give it back (rollback), and run it."""
 
 import os
 import shlex
@@ -10,7 +10,7 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
-from distill import evals, store, train
+from distill import evals, models, store, tasks, train
 from distill.cli.tube import busy
 
 out = Console(stderr=True)  # stdout is the answer for `distill run`
@@ -84,7 +84,7 @@ def approve(
     task: str,
     hook: bool = typer.Option(False, "--hook", help="Also fill in commit messages in this git repo"),
 ) -> None:
-    """Hand a task to the student."""
+    """Hand a task to the trained local model."""
     db = store.connect()
     try:
         t = _task(db, task)
@@ -100,7 +100,9 @@ def approve(
             with db:
                 db.execute("update tasks set status = 'live' where id = ?", (t["id"],))
                 evals.event(db, t["id"], "approved", str(e["run_id"]))
-        print(f"{t['name']} now runs on the student: distill run {t['name']} <input>")
+        run = live_run(db, t["id"])
+        who = models.label(run["base_model"]) if run else "the local model"
+        print(f"{t['name']} now runs on {who}: distill run {t['name']} <input>")
         if hook:
             try:
                 path = install_hook(_exe())
@@ -113,7 +115,7 @@ def approve(
 
 
 def rollback(task: str) -> None:
-    """Hand a task back to the teacher."""
+    """Hand a task back to the cloud model (Claude or GPT)."""
     db = store.connect()
     try:
         t = _task(db, task)
@@ -125,7 +127,7 @@ def rollback(task: str) -> None:
         with db:
             db.execute("update tasks set status = ? where id = ?", (back, t["id"]))
             evals.event(db, t["id"], "rolled_back")
-        print(f"{t['name']} is back on the teacher; its git hooks now do nothing")
+        print(f"{t['name']} is back on {tasks.teacher(db, t['id'])}; its git hooks now do nothing")
     finally:
         db.close()
 
@@ -135,7 +137,7 @@ def run(
     text: str = typer.Argument(None, help="Input (default: read stdin)"),
     max_tokens: int = typer.Option(512, "--max-tokens"),
 ) -> None:
-    """Run the student directly (used by git hooks and scripts)."""
+    """Run the trained local model directly (used by git hooks and scripts)."""
     os.environ["HF_HUB_OFFLINE"] = "1"  # the model is already downloaded; never phone home
     from distill import engine
 

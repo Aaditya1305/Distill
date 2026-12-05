@@ -1,4 +1,4 @@
-"""Catalog of student models that init offers."""
+"""Catalog of small models that init offers."""
 
 from dataclasses import dataclass
 
@@ -64,6 +64,11 @@ def get(key: str) -> Model:
         if m.key == key:
             return m
     raise KeyError(f"unknown model: {key}")
+
+
+def label(repo: str) -> str:
+    """Display name for a repo id: the catalog name, or the repo itself."""
+    return next((m.name for m in CATALOG if repo in m.repos.values()), repo)
 
 
 def fits(m: Model, prec: str, mem_gb: float) -> bool:

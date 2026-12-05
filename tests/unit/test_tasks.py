@@ -184,13 +184,15 @@ def test_status_cli(tmp_path, monkeypatch):
         add(db, anth("Write a commit message"))
     add(db, anth("Explain this"))
     add(db, anth("x"), {"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]})
+    db.execute("update captures set model = 'claude-opus-5-5'")
+    db.commit()
     db.close()
     r = CliRunner().invoke(app, ["status"])
     assert r.exit_code == 0, r.output
     lines = {ln.split()[0]: ln for ln in r.output.splitlines() if ln.strip()}
     assert "4" in lines["commit-message"] and "ready to train" in lines["commit-message"]
     assert "collecting (needs 3)" in lines["explain"]
-    assert "stays on teacher" in lines["other"]
+    assert "stays on claude-opus-5-5" in lines["other"]
 
 
 def test_agent_requests_cluster_by_instruction():

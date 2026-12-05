@@ -6,7 +6,7 @@ from rich.table import Table
 
 from distill import config, hw, models
 
-app = typer.Typer(no_args_is_help=True, help="Show or switch the student model.")
+app = typer.Typer(no_args_is_help=True, help="Show or switch the small local model.")
 out = Console()
 Prec = Literal["4bit", "8bit"] | None
 
@@ -36,7 +36,7 @@ def ls(precision: Prec = typer.Option(None, help="Default: from config")) -> Non
 
 @app.command("set")
 def set_(key: str, precision: Prec = typer.Option(None)) -> None:
-    """Switch the student model. Takes a catalog key or a Hugging Face repo id."""
+    """Switch the small local model. Takes a catalog key or a Hugging Face repo id."""
     cfg = config.load()
     cfg.precision = precision or cfg.precision
     try:

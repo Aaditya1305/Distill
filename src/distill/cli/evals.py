@@ -5,20 +5,21 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from distill import config, evals, store
+from distill import config, evals, models, store, tasks
 from distill.cli.train import lock
 from distill.cli.tube import busy
 
 out = Console()
 
 
-def show(e) -> None:
+def show(e, big: str, small: str) -> None:
+    """big: the cloud model that answered; small: the local model that was trained."""
     t = Table(box=None, show_header=False)
-    t.add_row("match (student)", f"{e['match_score']:.0%}")
-    t.add_row("match (untrained model)", f"{e['base_match']:.0%}")
-    t.add_row("format valid", f"{e['format_valid']:.0%} (teacher {e['teacher_format']:.0%})")
+    t.add_row(f"match ({small}, trained)", f"{e['match_score']:.0%}")
+    t.add_row(f"match ({small}, untrained)", f"{e['base_match']:.0%}")
+    t.add_row("format valid", f"{e['format_valid']:.0%} ({big} {e['teacher_format']:.0%})")
     if e["runs_ok"] is not None:
-        t.add_row("code parses", f"{e['runs_ok']:.0%} (teacher {e['teacher_runs_ok']:.0%})")
+        t.add_row("code parses", f"{e['runs_ok']:.0%} ({big} {e['teacher_runs_ok']:.0%})")
     t.add_row("held-out examples", str(e["n_holdout"]))
     out.print(t)
     why = json.loads(e["reasons"])
@@ -27,15 +28,15 @@ def show(e) -> None:
         out.rule(f"example {i}")
         # captured text is shown as-is, never parsed as markup
         out.print(Text(s["prompt"], style="dim"))
-        out.print(Text.assemble(("teacher", "bold"), "  ", s["teacher"]))
-        out.print(Text.assemble(("student", "bold"), "  ", s["student"]))
+        out.print(Text.assemble((s.get("model") or big, "bold"), "  ", s["teacher"]))  # older evals: no model
+        out.print(Text.assemble((small, "bold"), "  ", s["student"]))
 
 
 def cmd(
     task: str,
     rerun: bool = typer.Option(False, "--rerun", help="Test again even if the latest run was already tested"),
 ) -> None:
-    """Show scores and side-by-side teacher vs student examples."""
+    """Show scores and side-by-side examples: cloud model vs the trained local model."""
     cfg = config.load()
     db = store.connect()
     try:
@@ -55,6 +56,9 @@ def cmd(
         if not e:
             out.print(f"{task}: nothing to show yet; run `distill train {task}` first")
             raise typer.Exit(1)
-        show(e)
+        repo = db.execute("select base_model from runs where id = ?", (e["run_id"],)).fetchone()[0]
+        # the models in this eval's own samples; older evals didn't save them
+        seen = [m for m in dict.fromkeys(s.get("model") for s in json.loads(e["samples_json"])) if m]
+        show(e, " / ".join(seen[:2]) or tasks.teacher(db, tid), models.label(repo))
     finally:
         db.close()

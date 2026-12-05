@@ -5,7 +5,8 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from distill import config, evals, prompt, store, tasks
+from distill import config, evals, models, prompt, store, tasks
+from distill.cli.takeover import live_run
 
 app = typer.Typer(no_args_is_help=True, help="Manage task types.")
 out = Console()
@@ -25,11 +26,12 @@ def _example(db, tid: int) -> str:
 def _state(db, r, need: int) -> tuple[str, str]:
     """(match, status) columns."""
     if r["name"] == tasks.OTHER:
-        return "—", "stays on teacher"
+        return "—", f"stays on {tasks.teacher(db, r['id'])}"
     e = evals.latest(db, r["id"])
     match = f"{e['match_score']:.0%}" if e else "—"
     if r["status"] == "live":
-        return match, "live (student)"
+        run = live_run(db, r["id"])
+        return match, f"live ({models.label(run['base_model'])})" if run else "live"
     if r["status"] == "ready":
         return match, f"READY → distill approve {r['name']}"
     if e:

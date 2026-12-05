@@ -92,6 +92,7 @@ def env(tmp_path, monkeypatch):
             db,
             {
                 "source": "t",
+                "model": "claude-opus-5-5",
                 "request": req,
                 "response": {"content": [{"type": "text", "text": f"Fix bug {i}"}]},
             },
@@ -100,7 +101,7 @@ def env(tmp_path, monkeypatch):
     tid = db.execute("select id from tasks").fetchone()[0]
     db.execute(
         "insert into runs (task_id, base_model, precision, adapter_path, started_at, finished_at, n_train)"
-        " values (?, 'm', '4bit', '/a', 1, 2, 40)",
+        " values (?, 'mlx-community/Qwen3-4B-Instruct-2507-4bit', '4bit', '/a', 1, 2, 40)",
         (tid,),
     )
     db.commit()
@@ -160,13 +161,26 @@ def test_live_task_untouched(env):
 
 
 def test_eval_cli_shows_scores_and_samples(env, monkeypatch):
-    _db, _cfg, _tid, _sent = env
+    db, _cfg, tid, _sent = env
+    first = db.execute(
+        "select capture_id from splits where task_id = ? and split = 'holdout' order by capture_id limit 1",
+        (tid,),
+    ).fetchone()[0]
+    db.execute("update captures set model = 'gpt-6' where id = ?", (first,))
+    db.commit()
     monkeypatch.setattr(evals.engine, "generate", gen_with("Fix the bug"))
     monkeypatch.setattr(evals.engine, "tokenizer", lambda repo: Tok())
     monkeypatch.setattr(evals.tasks, "embed", emb)
     r = CliRunner().invoke(app, ["eval", "commit-message"])
     assert r.exit_code == 0, r.output
-    assert "READY" in r.output and "example 5" in r.output and "Fix the bug" in r.output
+    assert "READY" in r.output and "example 5" in r.output
+    assert "claude-opus-5-5  Fix bug" in r.output and "Qwen3 4B  Fix the bug" in r.output
+    assert "gpt-6  Fix bug" in r.output  # each answer keeps the model that wrote it
+    db.execute("update captures set model = 'claude-sonnet-5-5'")  # newer captures, same saved eval
+    db.commit()
+    r = CliRunner().invoke(app, ["eval", "commit-message"])
+    assert "claude-sonnet-5-5" not in r.output and "(gpt-6 / claude-opus-5-5 100%)" in r.output
+    assert "teacher" not in r.output and "student" not in r.output
     r = CliRunner().invoke(app, ["status"])
     assert "READY → distill approve" in r.output
 

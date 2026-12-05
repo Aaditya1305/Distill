@@ -54,8 +54,8 @@ distill train commit-message
 ```
 
 Trains a LoRA adapter for one task on the small model (with
-[mlx-lm](https://github.com/ml-explore/mlx-lm) on Apple Silicon). The student
-only sees the instruction, not the teacher's long system prompt and tool list.
+[mlx-lm](https://github.com/ml-explore/mlx-lm) on Apple Silicon). The small model
+only sees the instruction, not the cloud model's long system prompt and tool list.
 15% of each task's examples are held out and never trained on, so they can be
 used for testing. Adapters are saved in `~/.distill/adapters/`.
 
@@ -66,40 +66,41 @@ By default scheduled training only runs when the Mac is idle and plugged in.
 On an M-series Mac, training Qwen3 4B (4-bit) on ~120 examples takes about
 5 minutes and peaks under 5 GB of memory.
 
-After each training run the student is tested on the held-out examples:
+After each training run the trained model is tested on the held-out examples:
 
 ```bash
 distill eval commit-message
 ```
 
-shows the scores and five teacher-vs-student examples side by side.
+shows the scores and five examples side by side, each labelled with the model
+that wrote it (e.g. `claude-opus-5-5` vs `Qwen3 4B`).
 
-- **match**: how close the student's answers are to the teacher's, by embedding
-  similarity (local, free). The untrained base model is scored the same way and
-  the student has to beat it, so a pass means training actually helped.
+- **match**: how close the trained model's answers are to the cloud model's, by
+  embedding similarity (local, free). The untrained base model is scored the same
+  way and the trained one has to beat it, so a pass means training actually helped.
 - **format**: task checks, e.g. a commit message's subject line is at most 72
   characters and isn't markdown; for other tasks the answer must have the same
-  shape as the teacher's (same JSON keys, one line if the teacher's are).
-- **code parses**: for code tasks, how often the student's Python parses,
-  compared with the teacher's.
+  shape as the cloud model's (same JSON keys, one line if its answers are).
+- **code parses**: for code tasks, how often the trained model's Python parses,
+  compared with the cloud model's.
 
 A task is ready when it has at least 30 held-out examples, match ≥
 `ready.match_score` (0.5), beats the untrained model, and format ≥
-`ready.format_valid` (98%), or ≥ the teacher's own format rate if that's lower.
-Code tasks also need the student's code to parse nearly as often as the
-teacher's (within `ready.runs_ok_delta`). You get one notification (macOS or
+`ready.format_valid` (98%), or ≥ the cloud model's own format rate if that's lower.
+Code tasks also need the trained model's code to parse nearly as often as the
+cloud model's (within `ready.runs_ok_delta`). You get one notification (macOS or
 Slack, see `notify`) the first time a task gets there; if it can't be sent, the
 next passing test tries again.
 
-## Hand a task to the student
+## Hand a task to the local model
 
 ```bash
 distill approve commit-message --hook   # --hook: fill in commit messages in this repo
 git commit                              # message written by the local model
-distill rollback commit-message         # back to the teacher
+distill rollback commit-message         # back to Claude / GPT
 ```
 
-`distill run <task> [input]` runs the student directly (input on stdin works
+`distill run <task> [input]` runs the trained model directly (input on stdin works
 too). It runs fully offline, on the run you approved; later training runs
 don't replace it until you approve again. The hook only fills in an empty
 message: `git commit -m`, merges and amends are left alone, and it never
@@ -119,9 +120,9 @@ hook does nothing.
 | `distill tasks rename <old> <new>` | Name a task type |
 | `distill train [task]` | Train now instead of waiting for the schedule |
 | `distill eval <task>` | Scores and side-by-side examples |
-| `distill approve <task> [--hook]` | Hand the task to the student |
-| `distill rollback <task>` | Hand the task back to the teacher |
-| `distill run <task> [input]` | Run the student directly (for hooks and scripts) |
+| `distill approve <task> [--hook]` | Hand the task to the trained local model |
+| `distill rollback <task>` | Hand the task back to the cloud model |
+| `distill run <task> [input]` | Run the trained model directly (for hooks and scripts) |
 | `distill export <task> [-o dir]` | Write the trained model out as an mlx-lm model directory |
 
 Set `DISTILL_HOME` to keep config and data somewhere other than `~/.distill`.

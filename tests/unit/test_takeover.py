@@ -27,8 +27,8 @@ def env(tmp_path, monkeypatch):
     for n in (1, 2):
         db.execute(
             "insert into runs (task_id, base_model, precision, adapter_path, started_at, finished_at, n_train)"
-            " values (?, 'm', '4bit', ?, 1, 2, 5)",
-            (tid, f"/a{n}"),
+            " values (?, ?, '4bit', ?, 1, 2, 5)",
+            (tid, f"m{n}", f"/a{n}"),
         )
     db.commit()
     yield db, tid
@@ -79,7 +79,9 @@ def test_run_uses_the_approved_adapter_offline(env, fake_model):
     evaluated(db, tid, 1)  # run 1 passed; run 2 is newer but untested
     r = R.invoke(app, ["approve", "commit-message"])
     assert r.exit_code == 0, r.output
+    assert "now runs on m1:" in r.output  # the approved run, not the newer run 2
     assert status(db, tid) == "live"
+    assert "live (m1)" in R.invoke(app, ["status"]).output
     r = R.invoke(app, ["run", "commit-message"], input="Write a commit message for: x")
     assert r.exit_code == 0, r.output
     assert r.stdout.strip() == "Fix the parser"
@@ -99,12 +101,21 @@ def test_rollback_hands_back(env, fake_model):
     db, tid = env
     evaluated(db, tid, 1)
     R.invoke(app, ["approve", "commit-message"])
-    assert R.invoke(app, ["rollback", "commit-message"]).exit_code == 0
+    r = R.invoke(app, ["rollback", "commit-message"])
+    assert r.exit_code == 0 and "back on the cloud model" in r.output  # captures here have no model name
     assert status(db, tid) == "ready"  # its eval still passes
     assert R.invoke(app, ["run", "commit-message", "x"]).exit_code == 1
     kinds = [r[0] for r in db.execute("select kind from events order by id")]
     assert kinds == ["approved", "rolled_back"]
     assert R.invoke(app, ["approve", "commit-message"]).exit_code == 0
+
+
+def test_approve_a_live_task_without_an_approved_run(env):
+    db, tid = env
+    db.execute("update tasks set status = 'live' where id = ?", (tid,))
+    db.commit()
+    r = R.invoke(app, ["approve", "commit-message"])
+    assert r.exit_code == 0 and "now runs on the local model" in r.output
 
 
 def test_rollback_after_failed_eval_needs_retraining(env, fake_model):
@@ -270,7 +281,7 @@ def test_export_writes_the_approved_run(env, fake_model, monkeypatch, tmp_path):
     out = tmp_path / "m"
     r = R.invoke(app, ["export", "commit-message", "-o", str(out)])
     assert r.exit_code == 0, r.output
-    assert done == [("m", "/a1", out)]  # approved run, not the newer run 2
+    assert done == [("m1", "/a1", out)]  # approved run, not the newer run 2
     out.mkdir()
     assert R.invoke(app, ["export", "commit-message", "-o", str(out)]).exit_code == 1
     assert len(done) == 1
