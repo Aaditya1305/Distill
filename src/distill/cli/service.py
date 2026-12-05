@@ -1,3 +1,4 @@
+import contextlib
 import platform
 import sqlite3
 import time
@@ -45,6 +46,9 @@ def start(
         out.print(f"[red]proxy didn't come up; see {config.home() / 'proxy.log'}[/red]")
         raise typer.Exit(1)
     out.print(f"capture proxy running on http://localhost:{port}")
+    if cfg.train_schedule != "manual":
+        service.install_trainer()
+        out.print(f"training scheduled {cfg.train_schedule} ({cfg.train_when.replace('_', ' ')})")
 
     if "claude-code" in cfg.capture:
         p = service.profile()
@@ -76,6 +80,8 @@ def stop(
         out.print("proxy stopped")
     except RuntimeError as e:
         out.print(f"proxy: {e}")
+    with contextlib.suppress(RuntimeError):
+        service.uninstall(service.TRAINER)
     if keep_config:
         return
     if service.remove_env(service.profile()):

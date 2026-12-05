@@ -42,6 +42,23 @@ a small local embedding model and shows up as `cluster-N` until you name it with
 `distill tasks rename cluster-N <name>`. Steps of multi-step agent sessions are
 grouped as `other` and never trained on.
 
+```bash
+distill train commit-message
+```
+
+Trains a LoRA adapter for one task on the small model (with
+[mlx-lm](https://github.com/ml-explore/mlx-lm) on Apple Silicon). The student
+only sees the instruction, not the teacher's long system prompt and tool list.
+15% of each task's examples are held out and never trained on, so they can be
+used for testing. Adapters are saved in `~/.distill/adapters/`.
+
+Without a task name it trains every task with at least `min_examples` examples.
+`distill start` also schedules this (`train_schedule`: weekly, nightly or manual).
+By default scheduled training only runs when the Mac is idle and plugged in.
+
+On an M-series Mac, training Qwen3 4B (4-bit) on ~120 examples takes about
+5 minutes and peaks under 5 GB of memory.
+
 ## Commands
 
 | Command | What it does |
@@ -53,6 +70,7 @@ grouped as `other` and never trained on.
 | `distill stop` | Stop the proxy and restore their config |
 | `distill status` | Task types, example counts, readiness |
 | `distill tasks rename <old> <new>` | Name a task type |
+| `distill train [task]` | Train now instead of waiting for the schedule |
 
 Set `DISTILL_HOME` to keep config and data somewhere other than `~/.distill`.
 

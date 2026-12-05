@@ -12,52 +12,68 @@ from pathlib import Path
 from distill import config
 
 LABEL = "dev.distill.proxy"
+TRAINER = "dev.distill.train"
 MARK = "# added by distill"
 
 
-def plist_path() -> Path:
-    return Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
+def plist_path(label: str = LABEL) -> Path:
+    return Path.home() / "Library/LaunchAgents" / f"{label}.plist"
 
 
 def _domain() -> str:
     return f"gui/{os.getuid()}"
 
 
-def install(port: int) -> Path:
-    """Write the launchd job and (re)load it."""
-    log = config.home() / "proxy.log"
+def _load(label: str, args: list[str], log: str, **extra) -> Path:
     job = {
-        "Label": LABEL,
-        "ProgramArguments": [sys.executable, "-m", "distill", "proxy", "--port", str(port)],
+        "Label": label,
+        "ProgramArguments": [sys.executable, "-m", "distill", *args],
         "EnvironmentVariables": {"DISTILL_HOME": str(config.home())},
-        "RunAtLoad": True,
-        "KeepAlive": True,
-        "StandardOutPath": str(log),
-        "StandardErrorPath": str(log),
+        "StandardOutPath": str(config.home() / log),
+        "StandardErrorPath": str(config.home() / log),
+        **extra,
     }
-    p = plist_path()
+    p = plist_path(label)
     p.parent.mkdir(parents=True, exist_ok=True)
     config.home().mkdir(parents=True, exist_ok=True)
     p.write_bytes(plistlib.dumps(job))
-    unload(quiet=True)
+    unload(label, quiet=True)
     subprocess.run(["launchctl", "bootstrap", _domain(), str(p)], check=True)
     return p
 
 
-def unload(quiet: bool = False) -> None:
+def install(port: int) -> Path:
+    """The proxy: always running."""
+    return _load(LABEL, ["proxy", "--port", str(port)], "proxy.log", RunAtLoad=True, KeepAlive=True)
+
+
+def install_trainer() -> Path:
+    """Hourly check; `train --auto` itself decides whether training is due."""
+    return _load(
+        TRAINER,
+        ["train", "--auto"],
+        "train.log",
+        StartInterval=3600,
+        ProcessType="Background",
+        LowPriorityIO=True,
+        Nice=10,
+    )
+
+
+def unload(label: str = LABEL, quiet: bool = False) -> None:
     r = subprocess.run(
-        ["launchctl", "bootout", f"{_domain()}/{LABEL}"], capture_output=True, text=True, check=False
+        ["launchctl", "bootout", f"{_domain()}/{label}"], capture_output=True, text=True, check=False
     )
     if r.returncode and not quiet:
         raise RuntimeError(r.stderr.strip() or "service not running")
 
 
-def uninstall() -> None:
+def uninstall(label: str = LABEL) -> None:
     """Stop the job and remove the plist so it doesn't come back at login."""
     try:
-        unload()
+        unload(label)
     finally:
-        plist_path().unlink(missing_ok=True)
+        plist_path(label).unlink(missing_ok=True)
 
 
 # shell profile
