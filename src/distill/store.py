@@ -48,7 +48,8 @@ create table if not exists runs (
     adapter_path text not null,
     started_at real not null,
     finished_at real,
-    n_train integer not null
+    n_train integer not null,
+    fp text
 );
 
 create table if not exists evals (
@@ -96,6 +97,14 @@ def connect(p: Path | None = None) -> sqlite3.Connection:
     db.execute("pragma journal_mode=wal")
     db.execute("pragma foreign_keys=on")
     db.executescript(SCHEMA)
+    db.execute("begin immediate")  # another process may be migrating too
+    try:
+        if "fp" not in {r[1] for r in db.execute("pragma table_info(runs)")}:  # added in 0.1.4
+            db.execute("alter table runs add column fp text")
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
     return db
 
 

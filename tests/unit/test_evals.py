@@ -331,3 +331,19 @@ def test_code_must_parse_where_the_cloud_models_did(tmp_path, monkeypatch):
     e = code_eval(db, cfg, tid, lambda p: BAD if int(p.rsplit("f", 1)[1]) % 2 else PY)
     assert e["runs_ok"] == 0
     assert any("code parses" in r for r in json.loads(e["reasons"]))
+
+
+def test_retests_once_the_holdout_is_big_enough(env, monkeypatch):
+    db, cfg, tid, _ = env
+    monkeypatch.setattr(evals, "MIN_HOLDOUT", 60)
+    q = {"emb": emb, "tok": Tok(), "log": lambda s: None}
+    evals.evaluate(db, cfg, tid, gen=gen_with("Fix the bug"), **q)  # ~40 held out
+    assert not evals.needs_eval(db, tid)
+    for i in range(80, 200):
+        req = {"messages": [{"role": "user", "content": f"Write a commit message for change {i}"}]}
+        resp = {"content": [{"type": "text", "text": f"Fix bug {i}"}]}
+        store.add(db, {"source": "t", "request": req, "response": resp})
+    tasks.group(db, cfg.holdout_fraction)
+    assert evals.needs_eval(db, tid)
+    evals.evaluate(db, cfg, tid, gen=gen_with("Fix the bug"), **q)
+    assert not evals.needs_eval(db, tid)

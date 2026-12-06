@@ -1,5 +1,6 @@
 """Build datasets from captures and train one LoRA adapter per task."""
 
+import hashlib
 import json
 import math
 import random
@@ -71,6 +72,12 @@ def fit(exs: list, tok) -> list[tuple[int, list[dict], str]]:
     return out
 
 
+def fingerprint(exs: list) -> str:
+    """What a run trained on; a new one means the data changed. Content, not just
+    ids: sqlite reuses ids once retention empties the table."""
+    return hashlib.sha1(json.dumps(exs).encode()).hexdigest()
+
+
 def write_data(exs: list, d: Path) -> int:
     """train.jsonl + valid.jsonl (10%, from the train split, never the holdout)."""
     d.mkdir(parents=True, exist_ok=True)
@@ -134,9 +141,9 @@ def run(
 
     with db:
         rid = db.execute(
-            "insert into runs (task_id, base_model, precision, adapter_path, started_at, n_train)"
-            " values (?, ?, ?, '', ?, ?)",
-            (tid, repo, cfg.precision, time.time(), len(exs)),
+            "insert into runs (task_id, base_model, precision, adapter_path, started_at, n_train, fp)"
+            " values (?, ?, ?, '', ?, ?, ?)",
+            (tid, repo, cfg.precision, time.time(), len(exs), fingerprint(exs)),
         ).lastrowid
         out = adapters(tid) / str(rid)
         db.execute("update runs set adapter_path = ? where id = ?", (str(out), rid))
@@ -165,9 +172,11 @@ def auto(
     tok = tok or engine.tokenizer(repo)
     done = []
     for t in trainable(db):
-        n = len(fit(examples(db, t["id"], "train"), tok))
+        exs = fit(examples(db, t["id"], "train"), tok)
         last = last_run(db, t["id"])
-        if n < cfg.min_examples or (last and (last["n_train"], last["base_model"]) == (n, repo)):
+        if len(exs) < cfg.min_examples or (
+            last and (last["base_model"], last["fp"]) == (repo, fingerprint(exs))
+        ):
             continue
         if sched.failed_recently(db, t["id"], time.time()):
             log(f"{t['name']}: last run failed recently; retrying later")

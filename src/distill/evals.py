@@ -165,10 +165,17 @@ def latest(db: sqlite3.Connection, tid: int) -> sqlite3.Row | None:
 
 
 def pending(db: sqlite3.Connection) -> list[int]:
-    """Tasks whose latest finished run hasn't been tested."""
+    """Tasks whose latest finished run hasn't been tested, or was tested on too few examples."""
     return [r[0] for r in db.execute("select id from tasks order by id") if needs_eval(db, r[0])]
 
 
 def needs_eval(db: sqlite3.Connection, tid: int) -> bool:
     run = train.last_run(db, tid)
-    return bool(run) and not db.execute("select 1 from evals where run_id = ?", (run["id"],)).fetchone()
+    if not run:
+        return False
+    e = db.execute(
+        "select n_holdout from evals where run_id = ? order by id desc limit 1", (run["id"],)
+    ).fetchone()
+    if not e:
+        return True
+    return e[0] < MIN_HOLDOUT and len(train.examples(db, tid, "holdout")) >= MIN_HOLDOUT

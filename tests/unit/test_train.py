@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 import pytest
 from typer.testing import CliRunner
@@ -177,6 +178,28 @@ def test_auto_only_retrains_on_new_data(env, monkeypatch):
     assert len(train.auto(db, cfg, **quiet)) == 1
     assert train.auto(db, cfg, **quiet) == []
     assert len(calls) == 4
+
+
+def test_auto_retrains_when_examples_change_but_not_their_count(env, monkeypatch):
+    db, cfg = env
+    for i in range(30):
+        cap(db, f"Write a commit message for {i}", f"fix {i}")
+    calls = []
+    monkeypatch.setattr(train.engine, "train", fake_train(calls))
+    quiet = {"log": lambda s: None, "tok": TOK}
+    assert len(train.auto(db, cfg, **quiet)) == 1
+    t = tid(db, "commit-message")
+    gone = train.examples(db, t, "train")[0][0]
+    db.execute("delete from splits where capture_id = ?", (gone,))
+    db.execute("delete from captures where id = ?", (gone,))  # retention
+    db.commit()
+    i = next(
+        i
+        for i in range(30, 200)
+        if not tasks.holdout(f"Write a commit message for {i}", cfg.holdout_fraction)
+    )
+    cap(db, f"Write a commit message for {i}", f"fix {i}")  # one new train example: same count as before
+    assert len(train.auto(db, cfg, **quiet)) == 1
 
 
 def test_auto_skips_task_that_just_failed(env, monkeypatch):
@@ -418,3 +441,47 @@ def test_older_splits_never_train_on_a_holdout_input(env):
     db.execute("update splits set split = case capture_id % 2 when 0 then 'holdout' else 'train' end")
     db.commit()
     assert train.examples(db, t, "holdout") and train.examples(db, t, "train") == []
+
+
+def test_databases_from_older_versions_get_fingerprints(tmp_path):
+    p = tmp_path / "old.db"
+    old = sqlite3.connect(p)
+    old.execute(
+        "create table runs (id integer primary key, task_id integer not null, base_model text not null,"
+        " precision text not null, adapter_path text not null, started_at real not null,"
+        " finished_at real, n_train integer not null)"
+    )
+    old.close()
+    db = store.connect(p)
+    assert "fp" in {r[1] for r in db.execute("pragma table_info(runs)")}
+    store.connect(p).close()  # and opening it again is fine
+
+
+def test_auto_retrains_when_retention_reuses_capture_ids(env, monkeypatch):
+    db, cfg = env
+    for i in range(30):
+        cap(db, f"Write a commit message for {i}", f"fix {i}")
+    calls = []
+    monkeypatch.setattr(train.engine, "train", fake_train(calls))
+    quiet = {"log": lambda s: None, "tok": TOK}
+    assert len(train.auto(db, cfg, **quiet)) == 1
+    db.execute("delete from splits")
+    db.execute("delete from captures")  # everything aged out; sqlite hands out id 1 again
+    db.commit()
+    for i in range(30):
+        cap(db, f"Write a commit message for {i}", f"feat: new {i}")
+    assert len(train.auto(db, cfg, **quiet)) == 1
+
+
+def test_runs_from_before_fingerprints_are_retrained_once(env, monkeypatch):
+    db, cfg = env
+    for i in range(30):
+        cap(db, f"Write a commit message for {i}", f"fix {i}")
+    calls = []
+    monkeypatch.setattr(train.engine, "train", fake_train(calls))
+    quiet = {"log": lambda s: None, "tok": TOK}
+    assert len(train.auto(db, cfg, **quiet)) == 1
+    db.execute("update runs set fp = null")  # as an upgraded database has them
+    db.commit()
+    assert len(train.auto(db, cfg, **quiet)) == 1
+    assert train.auto(db, cfg, **quiet) == []
