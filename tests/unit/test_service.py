@@ -375,3 +375,72 @@ def test_start_carries_on_when_only_the_trainer_fails(claude, mocked_start, monk
     assert r.exit_code == 0, r.output
     assert "dev.distill.train" in r.output
     assert json.loads(claude.read_text())["env"]["ANTHROPIC_BASE_URL"] == "http://localhost:7777"
+
+
+@pytest.mark.parametrize("step", ["start", "stop"])
+def test_codex_saving_mid_edit_is_kept(tmp_path, monkeypatch, step):
+    p = tmp_path / "config.toml"
+    p.write_text('model = "a"\n')
+    if step == "stop":
+        service.set_codex(p, 7777)
+    real = service.strip_marked
+    once = []
+
+    def codex_saves(text):  # Codex writes its config while we're working on ours
+        if not once:
+            once.append(1)
+            p.write_text(p.read_text() + '\n[projects."/x"]\ntrust_level = "trusted"\n')
+        return real(text)
+
+    monkeypatch.setattr(service, "strip_marked", codex_saves)
+    service.set_codex(p, 8888) if step == "start" else service.unset_codex(p)
+    text = p.read_text()
+    assert 'trust_level = "trusted"' in text and 'model = "a"' in text
+    assert ("localhost:8888" in text) == (step == "start")
+
+
+def test_stop_restores_the_rest_when_one_file_keeps_changing(claude, mocked_start, tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from distill import config
+    from distill.cli import app
+
+    config.save(config.Config(capture=["claude-code", "codex"], train_schedule="manual"))
+    assert CliRunner().invoke(app, ["start", "--yes"]).exit_code == 0
+    codex = tmp_path / "codex.toml"
+    assert "localhost" in codex.read_text()
+
+    def busy(p):
+        raise ValueError(f"{p} kept changing; try again")
+
+    monkeypatch.setattr(service, "unset_claude", busy)
+    r = CliRunner().invoke(app, ["stop"])
+    assert r.exit_code == 0 and "kept changing" in r.output
+    assert "localhost" not in codex.read_text()
+
+
+def test_symlinked_profile_stays_a_symlink(tmp_path):
+    real = tmp_path / "dotfiles" / "zshrc"
+    real.parent.mkdir()
+    real.write_text("alias ll='ls -l'\n")
+    link = tmp_path / ".zshrc"
+    link.symlink_to(real)
+    assert service.add_env(link, 7777)
+    assert link.is_symlink() and "ANTHROPIC_BASE_URL" in real.read_text()
+    assert service.remove_env(link)
+    assert link.is_symlink() and real.read_text() == "alias ll='ls -l'\n"
+
+
+def test_stop_reports_claude_settings_that_keep_changing(claude, monkeypatch):
+    service.set_claude(claude, 7777)
+    n = [0]
+    real = service._parse
+
+    def churn(p, text):  # Claude Code saves on every attempt
+        n[0] += 1
+        claude.write_text(claude.read_text().rstrip("\n") + " " * n[0] + "\n")
+        return real(p, text)
+
+    monkeypatch.setattr(service, "_parse", churn)
+    with pytest.raises(ValueError, match="kept changing"):
+        service.unset_claude(claude)

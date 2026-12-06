@@ -117,12 +117,14 @@ def profile() -> Path:
 def add_env(p: Path, port: int) -> bool:
     """Append ANTHROPIC_BASE_URL to the profile. Returns False if already there."""
     line = f"export ANTHROPIC_BASE_URL=http://localhost:{port}  {MARK}"
-    text = p.read_text() if p.exists() else ""
-    if line in text:
-        return False
-    text = strip_marked(text)
-    p.write_text(text + ("" if not text or text.endswith("\n") else "\n") + line + "\n")
-    return True
+
+    def fn(text):
+        if line in (text or ""):
+            return None
+        text = strip_marked(text or "")
+        return text + ("" if not text or text.endswith("\n") else "\n") + line + "\n"
+
+    return _rewrite(p, fn)
 
 
 def strip_marked(text: str) -> str:
@@ -130,13 +132,7 @@ def strip_marked(text: str) -> str:
 
 
 def remove_env(p: Path) -> bool:
-    if not p.exists():
-        return False
-    text = p.read_text()
-    new = strip_marked(text)
-    if new != text:
-        p.write_text(new)
-    return new != text
+    return _rewrite(p, lambda text: None if text is None else strip_marked(text))
 
 
 # claude code: env in ~/.claude/settings.json, which every Claude Code reads
@@ -161,22 +157,24 @@ def _parse(p: Path, text: str) -> dict:
     return data
 
 
-def _edit(p: Path, fn) -> bool:
-    """Apply fn(data) -> changed to a JSON file, keeping its permissions.
+def _rewrite(p: Path, fn) -> bool:
+    """Replace p with fn(current text or None), keeping its permissions. fn returns
+    None for no change.
 
-    Claude Code writes this file too, so if it changes while we work we start
-    over from the new contents rather than overwrite them.
+    Claude Code and Codex write their files too, so if p changes while we work we
+    start over from the new contents rather than overwrite them.
     """
+    p = Path(os.path.realpath(p))  # write through a dotfiles symlink, don't replace it
     for _ in range(3):
         before = p.read_text() if p.exists() else None
-        data = _parse(p, before or "")
-        if not fn(data):
+        new = fn(before)
+        if new is None or new == before:
             return False
         p.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".distill")  # mode 0600
         try:
             with os.fdopen(fd, "w") as f:
-                f.write(json.dumps(data, indent=2) + "\n")
+                f.write(new)
             if before is not None:
                 os.chmod(tmp, stat.S_IMODE(p.stat().st_mode))
             if (p.read_text() if p.exists() else None) != before:
@@ -188,6 +186,16 @@ def _edit(p: Path, fn) -> bool:
             if tmp:
                 os.unlink(tmp)
     raise ValueError(f"{p} kept changing; try again")
+
+
+def _edit(p: Path, fn) -> bool:
+    """Apply fn(data) -> changed to a JSON file."""
+
+    def text(before):
+        data = _parse(p, before or "")
+        return json.dumps(data, indent=2) + "\n" if fn(data) else None
+
+    return _rewrite(p, text)
 
 
 def set_claude(p: Path, port: int) -> bool:
@@ -227,10 +235,7 @@ def unset_claude(p: Path) -> bool:
             data.pop("env")
         return True
 
-    try:
-        changed = _edit(p, fn)
-    except ValueError:
-        return False
+    changed = _edit(p, fn)
     mark.unlink()
     return changed
 
@@ -265,24 +270,27 @@ def set_codex(p: Path, port: int) -> Path | None:
     """
     url = f"http://localhost:{port}/openai/v1"
     line = f'openai_base_url = "{url}"  {MARK}'
-    text = p.read_text() if p.exists() else ""
-    if line in text:
-        return None
-    root, rest = _split(strip_marked(text))
-    if KEY.search(root):
-        root = KEY.sub(line, root, count=1)
-    else:
-        root = line + "\n" + root
-    new = root + rest
-    if tomllib.loads(new).get("openai_base_url") != url:
-        raise ValueError(f'couldn\'t safely edit {p}; set openai_base_url = "{url}" by hand')
-
     bak = None
-    if p.exists() and MARK not in text:
-        bak = _backup(p)
-        shutil.copy2(p, bak)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(new)
+
+    def fn(text):
+        nonlocal bak
+        if line in (text or ""):
+            return None
+        root, rest = _split(strip_marked(text or ""))
+        if KEY.search(root):
+            root = KEY.sub(line, root, count=1)
+        else:
+            root = line + "\n" + root
+        new = root + rest
+        if tomllib.loads(new).get("openai_base_url") != url:
+            raise ValueError(f'couldn\'t safely edit {p}; set openai_base_url = "{url}" by hand')
+        if text is not None and MARK not in text:  # the user's own file, before we ever touched it
+            bak = _backup(p)
+            bak.write_text(text)
+            shutil.copymode(p, bak)
+        return new
+
+    _rewrite(p, fn)
     return bak
 
 
@@ -291,10 +299,15 @@ def unset_codex(p: Path) -> bool:
 
     Doesn't restore the whole backup, so edits made since `start` survive.
     """
-    if not remove_env(p):
-        return False
     bak = _backup(p)
     old = KEY.search(_split(bak.read_text())[0]) if bak.exists() else None
-    if old and MARK not in old.group(0) and not KEY.search(_split(p.read_text())[0]):
-        p.write_text(old.group(0).strip() + "\n" + p.read_text())
-    return True
+
+    def fn(text):
+        new = None if text is None else strip_marked(text)
+        if new is None or new == text:
+            return None
+        if old and MARK not in old.group(0) and not KEY.search(_split(new)[0]):
+            new = old.group(0).strip() + "\n" + new
+        return new
+
+    return _rewrite(p, fn)

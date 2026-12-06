@@ -105,10 +105,14 @@ def start(
     if "api" in cfg.capture:
         p = service.profile()
         if yes or Confirm.ask(f"Add ANTHROPIC_BASE_URL to {p} (for scripts using the SDK)?", default=True):
-            if service.add_env(p, port):
-                out.print(f"  added to {p}; open a new shell (or `source {p}`)")
+            try:
+                added = service.add_env(p, port)
+            except ValueError as e:
+                out.print(f"  [red]{e}[/red]")
             else:
-                out.print(f"  already in {p}")
+                out.print(
+                    f"  added to {p}; open a new shell (or `source {p}`)" if added else f"  already in {p}"
+                )
     if "codex" in cfg.capture:
         p = service.codex_path()
         if yes or Confirm.ask(f"Point Codex at the proxy ({p})?", default=True):
@@ -143,12 +147,23 @@ def stop(
         service.uninstall(service.TRAINER)
     if keep_config:
         return
-    if service.unset_claude(service.claude_path()):
-        out.print("  Claude Code settings restored; restart open sessions")
-    if service.remove_env(service.profile()):
-        out.print(f"  removed ANTHROPIC_BASE_URL from {service.profile()}; open a new shell")
-    if service.unset_codex(service.codex_path()):
-        out.print("  Codex config restored")
+    steps = [
+        (
+            lambda: service.unset_claude(service.claude_path()),
+            "Claude Code settings restored; restart open sessions",
+        ),
+        (
+            lambda: service.remove_env(service.profile()),
+            f"removed ANTHROPIC_BASE_URL from {service.profile()}; open a new shell",
+        ),
+        (lambda: service.unset_codex(service.codex_path()), "Codex config restored"),
+    ]
+    for undo, done in steps:  # one file that keeps changing shouldn't leave the others pointing here
+        try:
+            if undo():
+                out.print(f"  {done}")
+        except ValueError as e:
+            out.print(f"  [red]{e}[/red]")
 
 
 def run_proxy(port: int = typer.Option(None, help="Default: proxy_port from config")) -> None:
