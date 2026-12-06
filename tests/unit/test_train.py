@@ -502,6 +502,7 @@ def test_runs_from_before_fingerprints_are_retrained_once(env, monkeypatch):
 def test_upgrade_wipes_text_older_versions_deleted(tmp_path):
     p = tmp_path / "old.db"
     old = sqlite3.connect(p)
+    old.execute("pragma secure_delete = off")  # some builds (Debian, Ubuntu) default it on
     old.execute(
         "create table captures (id integer primary key, ts real not null, source text not null, user text,"
         " session_id text, request_json text not null, response_json text not null, model text,"
