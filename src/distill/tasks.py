@@ -80,9 +80,9 @@ def route(req: dict, resp: dict) -> tuple[str, str] | None:
     return None
 
 
-def holdout(capture_id: int, frac: float) -> bool:
-    # hash-based, so the same capture is always in the same split
-    h = int(hashlib.sha1(str(capture_id).encode()).hexdigest()[:8], 16)
+def holdout(ident: str | int, frac: float) -> bool:
+    # hash-based, so the same input is always in the same split
+    h = int(hashlib.sha1(str(ident).encode()).hexdigest()[:8], 16)
     return h / 0xFFFFFFFF < frac
 
 
@@ -155,7 +155,8 @@ def _assign(db: sqlite3.Connection, cid: int, tid: int, frac: float) -> bool:
     cur = db.execute("update captures set task_id = ? where id = ? and task_id is null", (tid, cid))
     if cur.rowcount != 1:
         return False
-    split = "holdout" if holdout(cid, frac) else "train"
+    rq = db.execute("select request_json from captures where id = ?", (cid,)).fetchone()[0]
+    split = "holdout" if holdout(prompt.instruction(json.loads(rq)).strip(), frac) else "train"
     db.execute(
         "insert or ignore into splits (capture_id, task_id, split) values (?, ?, ?)", (cid, tid, split)
     )

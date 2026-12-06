@@ -56,8 +56,8 @@ distill train commit-message
 Trains a LoRA adapter for one task on the small model (with
 [mlx-lm](https://github.com/ml-explore/mlx-lm) on Apple Silicon). The small model
 only sees the instruction, not the cloud model's long system prompt and tool list.
-15% of each task's examples are held out and never trained on, so they can be
-used for testing. Adapters are saved in `~/.distill/adapters/`.
+15% of each task's inputs are held out and never trained on, so they can be
+used for testing. The same input always lands on the same side. Adapters are saved in `~/.distill/adapters/`.
 
 Without a task name it trains every task with at least `min_examples` examples.
 `distill start` also schedules this (`train_schedule`: weekly, nightly or manual).

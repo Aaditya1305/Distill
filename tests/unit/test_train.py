@@ -71,11 +71,14 @@ def test_fit_leaves_room_for_the_answer():
 
 def test_duplicates_across_splits_stay_out_of_training(env):
     db, _ = env
-    for _ in range(30):  # identical captures land in both splits
+    for _ in range(30):
         cap(db, "Write a commit message for the same diff", "fix: same")
     cap(db, "Write a commit message for another diff", "fix: other")
     tasks.group(db, 0.5)
     t = tid(db, "commit-message")
+    # older versions split by capture id, so identical captures sit on both sides
+    db.execute("update splits set split = case capture_id % 2 when 0 then 'holdout' else 'train' end")
+    db.commit()
     tr = {(x, a) for _, x, a in train.examples(db, t, "train")}
     ho = {(x, a) for _, x, a in train.examples(db, t, "holdout")}
     assert ("Write a commit message for the same diff", "fix: same") in ho
@@ -386,3 +389,32 @@ def test_follow_ups_grouped_by_older_versions_are_not_examples(env):
     db.execute("update captures set request_json = ?", (json.dumps(more),))
     db.commit()
     assert train.examples(db, t, "train") == [] and train.examples(db, t, "holdout") == []
+
+
+def test_one_input_never_sits_on_both_sides_of_the_holdout(env):
+    db, cfg = env
+    for i in range(40):  # each input answered twice, differently
+        req = {
+            "model": "m",
+            "messages": [{"role": "user", "content": f"Write a commit message for change {i}"}],
+        }
+        for ans in ("fix: a", "fix: b"):
+            store.add(
+                db, {"source": "t", "request": req, "response": {"content": [{"type": "text", "text": ans}]}}
+            )
+    tasks.group(db, cfg.holdout_fraction)
+    t = tid(db, "commit-message")
+    held = {x for _, x, _ in train.examples(db, t, "holdout")}
+    seen = {x for _, x, _ in train.examples(db, t, "train")}
+    assert held and seen and not held & seen
+
+
+def test_older_splits_never_train_on_a_holdout_input(env):
+    db, cfg = env
+    for i in range(20):
+        cap(db, "Write a commit message for the same diff", f"fix: take {i}")
+    tasks.group(db, cfg.holdout_fraction)
+    t = tid(db, "commit-message")
+    db.execute("update splits set split = case capture_id % 2 when 0 then 'holdout' else 'train' end")
+    db.commit()
+    assert train.examples(db, t, "holdout") and train.examples(db, t, "train") == []

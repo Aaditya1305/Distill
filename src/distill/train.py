@@ -33,8 +33,8 @@ def shorten(text: str, tok, budget: int = PROMPT_TOKENS) -> list[dict]:
 def examples(db: sqlite3.Connection, tid: int, split: str) -> list[tuple[int, str, str]]:
     """(capture id, instruction, teacher answer) for one split of a task.
 
-    Duplicates are dropped, and a train example identical to a holdout one is
-    left out so the holdout really is unseen.
+    Duplicates are dropped, and a train example with the same input as a
+    holdout one is left out so the holdout really is unseen.
     """
     rows = db.execute(
         "select c.id, c.request_json, c.response_json, s.split from captures c "
@@ -50,11 +50,11 @@ def examples(db: sqlite3.Connection, tid: int, split: str) -> list[tuple[int, st
         ans = prompt.answer(resp).strip()
         if text and ans:
             parts[sp].append((cid, text, ans))
-    held = {(t, a) for _, t, a in parts["holdout"]}
+    held = {t for _, t, _ in parts["holdout"]}
     out, seen = [], set()
     for cid, text, ans in parts[split]:
         k = (text, ans)
-        if k in seen or (split == "train" and k in held):
+        if k in seen or (split == "train" and text in held):
             continue
         seen.add(k)
         out.append((cid, text, ans))

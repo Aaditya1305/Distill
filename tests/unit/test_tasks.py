@@ -174,7 +174,7 @@ def test_group_routes_and_clusters(db):
 
 
 def test_splits_fixed_after_rename(db):
-    ids = [add(db, anth("Write unit tests for f")) for _ in range(40)]
+    ids = [add(db, anth(f"Write unit tests for f{i}")) for i in range(40)]
     tasks.group(db, 0.5, fake_embed)
     before = dict(db.execute("select capture_id, split from splits").fetchall())
     assert set(before) == set(ids)
