@@ -163,4 +163,4 @@ def run_proxy(port: int = typer.Option(None, help="Default: proxy_port from conf
     except sqlite3.Error as e:
         # forwarding matters more than capture; keep going without pruning
         print(f"store unavailable ({e}); proxy will forward but captures may fail")
-    proxy.serve(port or cfg.proxy_port)
+    proxy.serve(port or cfg.proxy_port, cfg.retention_days)

@@ -130,6 +130,8 @@ def test_run_writes_data_and_records_run(env):
     assert iters == train.iters(n_train - n_train // 10)
     run = db.execute("select * from runs where id = ?", (rid,)).fetchone()
     assert run["finished_at"] and run["n_train"] == n_train
+    assert not (train.adapters(t) / str(rid) / "data").exists()  # plaintext copy gone; the adapter stays
+    assert (train.adapters(t) / str(rid) / "adapters.safetensors").exists()
     assert db.execute("select status from tasks where id = ?", (t,)).fetchone()[0] == "training"
 
 
@@ -145,6 +147,7 @@ def test_failed_training_leaves_run_unfinished(env):
     with pytest.raises(RuntimeError):
         train.run(db, cfg, tid(db, "commit-message"), train_fn=boom, log=lambda s: None, tok=TOK)
     assert db.execute("select finished_at from runs").fetchone()[0] is None
+    assert not list(train.adapters(tid(db, "commit-message")).glob("*/data"))
 
 
 def test_auto_only_retrains_on_new_data(env, monkeypatch):
@@ -289,3 +292,54 @@ def test_cli_train_rejects_unknown_and_other(env):
     assert r.exit_code == 2
     r = CliRunner().invoke(app, ["train", "other"])
     assert r.exit_code == 2 and "never trained" in r.output
+
+
+def test_prune_drops_old_captures_and_their_eval_samples(env):
+    db, cfg = env
+    old = cap(db, "Write a commit message for old")
+    new = cap(db, "Write a commit message for new")
+    db.execute("update captures set ts = 0 where id = ?", (old,))
+    db.commit()
+    tasks.group(db, cfg.holdout_fraction)
+    db.execute(
+        "insert into runs (task_id, base_model, precision, adapter_path, started_at, n_train)"
+        " values (?, 'm', '4bit', '/a', 1, 1)",
+        (tid(db, "commit-message"),),
+    )
+    samples = [{"id": old, "teacher": "a"}, {"id": new, "teacher": "b"}, {"teacher": "no id: before 0.1.4"}]
+    db.execute(
+        "insert into evals (run_id, created_at, match_score, base_match, format_valid, teacher_format,"
+        " n_holdout, passed, reasons, samples_json) values (1, 0, 1, 0, 1, 1, 1, 1, '[]', ?)",
+        (json.dumps(samples),),
+    )
+    db.commit()
+    assert store.prune(db, 90) == 1
+    left = json.loads(db.execute("select samples_json from evals").fetchone()[0])
+    assert [s["teacher"] for s in left] == ["b"]
+    db.execute("delete from captures where id = ?", (new,))  # already gone before an upgrade
+    db.commit()
+    assert store.prune(db, 90) == 0
+    assert db.execute("select samples_json from evals").fetchone()[0] == "[]"
+
+
+def test_distill_home_is_private(tmp_path):
+    import subprocess
+    import sys
+
+    home = tmp_path / "h"
+    home.mkdir(mode=0o755)
+    code = "import sys; from distill.cli import main; sys.argv = ['distill', 'tasks', 'rename', 'a', 'b']; main()"
+    env = {**__import__("os").environ, "DISTILL_HOME": str(home)}
+    subprocess.run(
+        [sys.executable, "-c", code], check=False, capture_output=True, env=env
+    )  # exits 2: no task "a"
+    assert home.stat().st_mode & 0o777 == 0o700
+    assert (home / "distill.db").stat().st_mode & 0o777 == 0o600
+
+
+def test_train_command_removes_leftover_training_sets(env):
+    left = train.adapters(9) / "3" / "data"
+    left.mkdir(parents=True)
+    (left / "train.jsonl").write_text("{}\n")
+    CliRunner().invoke(app, ["train"])
+    assert not left.exists()

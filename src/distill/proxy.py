@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import time
 
@@ -26,6 +27,7 @@ log = logging.getLogger("distill.proxy")
 UPSTREAM = {"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com"}
 SOURCE = {"anthropic": "claude-code", "openai": "codex"}
 CAPTURE = ("/v1/messages", "/v1/chat/completions", "/v1/responses")
+PRUNE_SECS = 3600
 METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
 # hop-by-hop headers plus ones httpx sets itself. Accept-Encoding is replaced
@@ -53,7 +55,7 @@ def usage(resp: dict) -> tuple[int | None, int | None]:
     return u.get("input_tokens", u.get("prompt_tokens")), u.get("output_tokens", u.get("completion_tokens"))
 
 
-def record(db_path, source: str, req: dict, resp: dict, ms: int) -> None:
+def record(db_path, source: str, req: dict, resp: dict, ms: int, prune: int | None = None) -> None:
     req, resp = Scrubber()(req, resp)
     tin, tout = usage(resp)
     db = store.connect(db_path)
@@ -71,21 +73,34 @@ def record(db_path, source: str, req: dict, resp: dict, ms: int) -> None:
                 "latency_ms": ms,
             },
         )
+        if prune:
+            store.prune(db, prune)
     finally:
         db.close()
 
 
 def make_app(
-    upstream: dict | None = None, db_path=None, client: httpx.AsyncClient | None = None
+    upstream: dict | None = None,
+    db_path=None,
+    client: httpx.AsyncClient | None = None,
+    keep_days: int | None = None,
 ) -> Starlette:
     up = upstream or UPSTREAM
     tasks: set[asyncio.Task] = set()
     http = client or httpx.AsyncClient(timeout=httpx.Timeout(10, read=600))
 
+    pruned = [-math.inf]
+
     def save(source, req, resp, ms):
+        prune = None
+        if (
+            keep_days and time.monotonic() - pruned[0] > PRUNE_SECS
+        ):  # retention holds while the proxy runs for months
+            pruned[0], prune = time.monotonic(), keep_days
+
         async def run():
             try:
-                await asyncio.to_thread(record, db_path, source, req, resp, ms)
+                await asyncio.to_thread(record, db_path, source, req, resp, ms, prune)
             except Exception:
                 log.exception("capture failed")
 
@@ -162,8 +177,8 @@ def make_app(
     return Starlette(routes=routes, lifespan=life)
 
 
-def serve(port: int) -> None:
+def serve(port: int, keep_days: int | None = None) -> None:
     import uvicorn
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    uvicorn.run(make_app(), host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(make_app(keep_days=keep_days), host="127.0.0.1", port=port, log_level="warning")

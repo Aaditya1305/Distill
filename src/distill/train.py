@@ -3,6 +3,7 @@
 import json
 import math
 import random
+import shutil
 import sqlite3
 import time
 from collections.abc import Callable
@@ -87,6 +88,12 @@ def adapters(tid: int) -> Path:
     return config.home() / "adapters" / str(tid)
 
 
+def clean_data() -> None:
+    """Remove plaintext training sets left by older versions or a killed run. Call under the train lock."""
+    for d in (config.home() / "adapters").glob("*/*/data"):
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def trainable(db: sqlite3.Connection) -> list[sqlite3.Row]:
     return db.execute(
         "select id, name from tasks where key != 'complex' order by name",
@@ -129,9 +136,14 @@ def run(
         ).lastrowid
         out = adapters(tid) / str(rid)
         db.execute("update runs set adapter_path = ? where id = ?", (str(out), rid))
-    n = write_data(exs, out / "data")
-    log(f"{name}: training on {n} examples ({iters(n)} steps) with {repo}")
-    train_fn(repo, out / "data", out, iters(n), log)
+    try:
+        n = write_data(exs, out / "data")
+        log(f"{name}: training on {n} examples ({iters(n)} steps) with {repo}")
+        train_fn(repo, out / "data", out, iters(n), log)
+    finally:
+        shutil.rmtree(
+            out / "data", ignore_errors=True
+        )  # a plaintext copy of captures; retention can't see it
     with db:
         db.execute("update runs set finished_at = ? where id = ?", (time.time(), rid))
         db.execute("update tasks set status = 'training' where id = ? and status = 'collecting'", (tid,))

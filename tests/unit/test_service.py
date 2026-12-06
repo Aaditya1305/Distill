@@ -103,7 +103,7 @@ def test_proxy_starts_when_store_broken(tmp_path, monkeypatch):
 
     served = []
     monkeypatch.setattr(store, "connect", broken)
-    monkeypatch.setattr(cli.proxy, "serve", served.append)
+    monkeypatch.setattr(cli.proxy, "serve", lambda port, keep_days=None: served.append(port))
     cli.run_proxy(port=None)
     assert served == [7777]
 

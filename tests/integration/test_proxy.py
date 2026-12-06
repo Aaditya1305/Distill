@@ -212,3 +212,19 @@ def test_openai_chat_stream(db):
     assert resp["choices"][0]["message"]["content"] == "hello"
     assert resp["choices"][0]["finish_reason"] == "stop"
     assert (row["tokens_in"], row["tokens_out"]) == (4, 2)
+
+
+def test_old_captures_pruned_while_running(db):
+    from distill import store
+
+    con = store.connect(db)
+    store.add(con, {"source": "t", "ts": 0, "request": {}, "response": {}})
+    con.close()
+    up = httpx.AsyncClient(transport=httpx.ASGITransport(app=fake))
+    app = proxy.make_app(
+        {"anthropic": "http://up", "openai": "http://up"}, db_path=db, client=up, keep_days=90
+    )
+    body = {"model": "claude-x", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+    with TestClient(app) as c:
+        c.post("/v1/messages", json=body, headers={"x-api-key": "k"})
+    assert [r["source"] for r in rows(db)] == ["claude-code"]

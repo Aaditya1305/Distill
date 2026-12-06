@@ -90,6 +90,7 @@ def path() -> Path:
 def connect(p: Path | None = None) -> sqlite3.Connection:
     p = p or path()
     p.parent.mkdir(parents=True, exist_ok=True)
+    p.parent.chmod(0o700)  # captures hold code and prompts; other local users stay out
     db = sqlite3.connect(p, timeout=10)
     db.row_factory = sqlite3.Row
     db.execute("pragma journal_mode=wal")
@@ -120,6 +121,16 @@ def add(db: sqlite3.Connection, c: dict) -> int:
 
 
 def prune(db: sqlite3.Connection, days: int) -> int:
-    """Delete raw captures older than the retention window."""
+    """Delete captures older than the retention window, and eval samples quoting them."""
     with db:
-        return db.execute("delete from captures where ts < ?", (time.time() - days * 86400,)).rowcount
+        n = db.execute("delete from captures where ts < ?", (time.time() - days * 86400,)).rowcount
+        for eid, js in db.execute("select id, samples_json from evals").fetchall():
+            old = json.loads(js)
+            keep = [s for s in old if s.get("id") and _exists(db, s["id"])]
+            if keep != old:
+                db.execute("update evals set samples_json = ? where id = ?", (json.dumps(keep), eid))
+    return n
+
+
+def _exists(db: sqlite3.Connection, cid: int) -> bool:
+    return db.execute("select 1 from captures where id = ?", (cid,)).fetchone() is not None

@@ -21,6 +21,7 @@ def cmd(
         if not ok:
             out.print("training is already running")
             return
+        train.clean_data()
         _train(cfg, task, force, auto)
 
 

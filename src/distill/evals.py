@@ -49,7 +49,8 @@ def gate(s: Scores, r: config.Ready) -> list[str]:
 
 
 def _model(db: sqlite3.Connection, cid: int) -> str | None:
-    return db.execute("select model from captures where id = ?", (cid,)).fetchone()[0]
+    row = db.execute("select model from captures where id = ?", (cid,)).fetchone()
+    return row[0] if row else None  # pruned while we were generating
 
 
 def _sim(a: list[str], b: list[str], emb) -> float:
@@ -101,7 +102,7 @@ def evaluate(
         s.teacher_runs_ok = sum(map(checks.parses, teacher)) / len(ho)
     why = gate(s, cfg.ready)
     samples = [
-        {"prompt": t[:300], "teacher": a, "student": x, "model": _model(db, cid)}
+        {"id": cid, "prompt": t[:300], "teacher": a, "student": x, "model": _model(db, cid)}
         for (cid, t, a), x in list(zip(ho, student, strict=True))[:SAMPLES]
     ]
     with db:
