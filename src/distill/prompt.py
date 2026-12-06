@@ -70,18 +70,25 @@ def agentic(req: dict, resp: dict) -> bool:
     """True for a step in a multi-step tool-using session."""
     for m in messages(req):
         for b in _blocks(m.get("content")):
-            if isinstance(b, dict) and b.get("type") in ("tool_use", "tool_result"):
+            if _tool_block(b):
                 return True
         if m.get("role") == "tool" or m.get("tool_calls"):
             return True
     if any(_tool_item(m) for m in _blocks(req.get("input"))):
         return True
-    if any(b.get("type") == "tool_use" for b in _blocks(resp.get("content")) if isinstance(b, dict)):
+    if any(_tool_block(b) for b in _blocks(resp.get("content"))):
         return True
     for c in _blocks(resp.get("choices")):
         if (c.get("message") or {}).get("tool_calls"):
             return True
     return any(_tool_item(o) for o in _blocks(resp.get("output")))
+
+
+def _tool_block(b) -> bool:
+    # Anthropic tool blocks: tool_use / tool_result, plus server-run ones such as
+    # server_tool_use, mcp_tool_use and web_search_tool_result
+    t = b.get("type", "") if isinstance(b, dict) else ""
+    return t in ("tool_use", "tool_result") or t.endswith(("_tool_use", "_tool_result"))
 
 
 def _tool_item(item) -> bool:

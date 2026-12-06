@@ -568,6 +568,23 @@ def test_pruned_text_is_gone_from_the_files(env, tmp_path):
     assert b"TOPSECRETPLAN" not in raw and b"fresh" in raw
 
 
+def test_tool_work_grouped_by_older_versions_is_not_an_example(env):
+    db, cfg = env
+    for i in range(20):
+        cap(db, f"Write a commit message for {i}", "fix: x")
+    tasks.group(db, cfg.holdout_fraction)
+    t = tid(db, "commit-message")
+    tool = {
+        "content": [
+            {"type": "server_tool_use", "id": "s", "name": "web_search"},
+            {"type": "text", "text": "fix: x"},
+        ]
+    }
+    db.execute("update captures set response_json = ?", (json.dumps(tool),))
+    db.commit()
+    assert train.examples(db, t, "train") == [] and train.examples(db, t, "holdout") == []
+
+
 def test_text_held_back_by_a_reader_is_wiped_on_a_later_prune(env, tmp_path):
     db, _ = env
     for i in range(50):

@@ -45,7 +45,7 @@ def examples(db: sqlite3.Connection, tid: int, split: str) -> list[tuple[int, st
     parts: dict[str, list] = {"train": [], "holdout": []}
     for cid, rq, rs, sp in rows:
         req, resp = json.loads(rq), json.loads(rs)
-        if not prompt.finished(resp) or prompt.followup(req):
+        if not prompt.finished(resp) or prompt.followup(req) or prompt.agentic(req, resp):
             continue
         text = prompt.instruction(req).strip()
         ans = prompt.answer(resp).strip()

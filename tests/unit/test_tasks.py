@@ -80,6 +80,29 @@ def test_detector_ignores_system_reminders():
         ({"input": "go"}, {"output": [{"type": "function_call", "name": "shell"}]}),
         ({"input": "go"}, {"output": [{"type": "custom_tool_call", "name": "apply_patch"}]}),
         ({"input": [{"type": "custom_tool_call_output", "output": "ok"}]}, {"output_text": "z"}),
+        (  # anthropic server tools: the search ran on their side, the answer depends on it
+            anth("explain what changed in python 3.14"),
+            {
+                "content": [
+                    {
+                        "type": "server_tool_use",
+                        "id": "s",
+                        "name": "web_search",
+                        "input": {"query": "python 3.14"},
+                    },
+                    {"type": "web_search_tool_result", "tool_use_id": "s", "content": []},
+                    {"type": "text", "text": "Python 3.14 adds..."},
+                ]
+            },
+        ),
+        (
+            {
+                "messages": [
+                    {"role": "assistant", "content": [{"type": "mcp_tool_use", "id": "m", "name": "x"}]}
+                ]
+            },
+            {"content": [{"type": "text", "text": "ok"}]},
+        ),
     ],
 )
 def test_agentic(req, resp):
