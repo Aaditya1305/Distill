@@ -163,6 +163,19 @@ def test_hook_fills_only_an_empty_message(repo, tmp_path):
     assert git(repo, "log", "-1", "--format=%B").stdout.strip() == "Mine"
 
 
+def test_hook_uses_the_distill_home_it_was_installed_with(repo, tmp_path, monkeypatch):
+    fake = tmp_path / "fake-distill"
+    fake.write_text('#!/bin/sh\necho "home=$DISTILL_HOME"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path / "custom home"))
+    takeover.install_hook(str(fake))
+    (repo / "a.txt").write_text("x\n")
+    git(repo, "add", "a.txt")
+    env = {k: v for k, v in os.environ.items() if k != "DISTILL_HOME"}
+    git(repo, "commit", "-q", env={**env, "GIT_EDITOR": "true"})
+    assert git(repo, "log", "-1", "--format=%B").stdout.strip() == f"home={tmp_path / 'custom home'}"
+
+
 def test_hook_failure_leaves_message_alone(repo, tmp_path):
     takeover.install_hook(str(tmp_path / "missing"))
     (repo / "a.txt").write_text("x\n")

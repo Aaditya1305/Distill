@@ -10,7 +10,7 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
-from distill import evals, models, store, tasks, train
+from distill import config, evals, models, store, tasks, train
 from distill.cli.tube import busy
 
 out = Console(stderr=True)  # stdout is the answer for `distill run`
@@ -20,7 +20,7 @@ HOOK = """#!/bin/sh
 {mark}: fills in an empty commit message from the local model
 [ -z "$2" ] || exit 0  # -m, -F, merge, amend...: leave it alone
 msg=$({{ printf 'Write a commit message for this diff:\\n\\n'; git diff --cached --stat; echo
-       git diff --cached; }} | {exe} run commit-message 2>/dev/null) || exit 0
+       git diff --cached; }} | DISTILL_HOME={home} {exe} run commit-message 2>/dev/null) || exit 0
 [ -n "$msg" ] || exit 0
 # mv only replaces the message once the new one is fully written
 {{ printf '%s\\n' "$msg" && cat "$1"; }} > "$1.distill" 2>/dev/null && mv "$1.distill" "$1" 2>/dev/null ||
@@ -66,7 +66,8 @@ def install_hook(exe: str) -> Path:
     if path.exists() and MARK not in path.read_text(errors="replace"):
         raise RuntimeError(f"{path} already exists and isn't ours; not touching it")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(HOOK.format(mark=MARK, exe=shlex.quote(exe)))
+    home = shlex.quote(str(config.home().absolute()))  # the data this approval lives in
+    path.write_text(HOOK.format(mark=MARK, exe=shlex.quote(exe), home=home))
     path.chmod(0o755)
     return path
 
