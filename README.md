@@ -46,8 +46,10 @@ Groups what's been captured into task types and shows how many examples each
 has. Common chores (commit messages, PR descriptions, docstrings, unit tests,
 lint fixes, explanations) are detected directly; everything else is clustered by
 a small local embedding model and shows up as `cluster-N` until you name it with
-`distill tasks rename cluster-N <name>`. Steps of multi-step agent sessions are
-grouped as `other` and never trained on.
+`distill tasks rename cluster-N <name>`. Steps of multi-step agent sessions
+(including server-side tools like web search) and follow-up turns are grouped as
+`other` and never trained on. Answers that were cut off (token limit, a dropped
+stream, a refusal) are skipped too.
 
 ```bash
 distill train commit-message
@@ -128,6 +130,9 @@ hook does nothing.
 | `distill export <task> [-o dir]` | Write the trained model out as an mlx-lm model directory |
 
 Set `DISTILL_HOME` to keep config and data somewhere other than `~/.distill`.
+The `fallback` and `scrub_secrets` settings from 0.1.x configs did nothing and
+are now ignored: scrubbing is always on, and the cloud model is never replaced in
+the proxy.
 
 ## Privacy
 
@@ -135,7 +140,9 @@ Secrets are replaced with `<SECRET_n>` before anything is written, using the
 [gitleaks](https://github.com/gitleaks/gitleaks) rule set (MIT). Raw captures
 are deleted after `retention_days` (90 by default), and deleted text is
 overwritten in the database file, not just unlinked. Per-token `logprobs` in
-responses are never stored.
+responses are never stored. `~/.distill` and everything distill writes in it
+are readable only by you. Training data is written to a temporary file for the
+run and removed afterwards.
 
 ## Uninstall
 
