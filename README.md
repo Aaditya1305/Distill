@@ -81,14 +81,15 @@ that wrote it (e.g. `claude-opus-5-5` vs `Qwen3 4B`).
 - **format**: task checks, e.g. a commit message's subject line is at most 72
   characters and isn't markdown; for other tasks the answer must have the same
   shape as the cloud model's (same JSON keys, one line if its answers are).
-- **code parses**: for code tasks, how often the trained model's Python parses,
-  compared with the cloud model's.
+- **code parses**: for code tasks, how often the trained model's Python parses on
+  the examples where the cloud model's answer parsed. Other languages aren't
+  checked, so a task with none shows no score here.
 
 A task is ready when it has at least 30 held-out examples, match ≥
 `ready.match_score` (0.5), beats the untrained model, and format ≥
 `ready.format_valid` (98%), or ≥ the cloud model's own format rate if that's lower.
-Code tasks also need the trained model's code to parse nearly as often as the
-cloud model's (within `ready.runs_ok_delta`). You get one notification (macOS or
+Code tasks also need the trained model's code to parse on at least
+1 − `ready.runs_ok_delta` (95%) of those examples. You get one notification (macOS or
 Slack, see `notify`) the first time a task gets there; if it can't be sent, the
 next passing test tries again.
 

@@ -283,3 +283,51 @@ def test_scheduled_run_skips_tests_while_machine_busy(env, monkeypatch):
     monkeypatch.setattr(evals, "evaluate", lambda *a, **k: pytest.fail("ran while busy"))
     r = CliRunner().invoke(app, ["train", "--auto"])
     assert r.exit_code == 0, r.output
+
+
+def code_env(tmp_path, monkeypatch, teacher):
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path / "code"))
+    cfg = config.Config(min_examples=1, holdout_fraction=0.5)
+    config.save(cfg)
+    db = store.connect()
+    for i in range(80):
+        req = {"messages": [{"role": "user", "content": f"Write unit tests for f{i}"}]}
+        resp = {"content": [{"type": "text", "text": teacher(i)}]}
+        store.add(db, {"source": "t", "request": req, "response": resp})
+    tasks.group(db, cfg.holdout_fraction)
+    tid = db.execute("select id from tasks where name = 'unit-test'").fetchone()[0]
+    db.execute(
+        "insert into runs (task_id, base_model, precision, adapter_path, started_at, finished_at, n_train)"
+        " values (?, 'm', '4bit', '/a', 1, 2, 40)",
+        (tid,),
+    )
+    db.commit()
+    return db, cfg, tid
+
+
+PY, JS, BAD = (
+    "```python\ndef test_f():\n    assert f()\n```",
+    "```js\ntest('f', () => {})\n```",
+    "def test_f(:",
+)
+
+
+def code_eval(db, cfg, tid, student):
+    gen = lambda repo, adapter, msgs, cap: student(msgs[0]["content"]) if adapter else "nothing"
+    same = lambda xs: np.array([[0.0, 1.0] if x == "nothing" else [1.0, 0.0] for x in xs])
+    eid = evals.evaluate(db, cfg, tid, gen=gen, emb=same, tok=Tok(), log=lambda s: None)
+    return db.execute("select runs_ok, reasons from evals where id = ?", (eid,)).fetchone()
+
+
+def test_code_in_unchecked_languages_is_not_scored(tmp_path, monkeypatch):
+    db, cfg, tid = code_env(tmp_path, monkeypatch, lambda i: JS)
+    e = code_eval(db, cfg, tid, lambda p: BAD)
+    assert e["runs_ok"] is None
+
+
+def test_code_must_parse_where_the_cloud_models_did(tmp_path, monkeypatch):
+    db, cfg, tid = code_env(tmp_path, monkeypatch, lambda i: PY if i % 2 else JS)
+    # parses only where the cloud model wrote JS, never where it wrote Python
+    e = code_eval(db, cfg, tid, lambda p: BAD if int(p.rsplit("f", 1)[1]) % 2 else PY)
+    assert e["runs_ok"] == 0
+    assert any("code parses" in r for r in json.loads(e["reasons"]))

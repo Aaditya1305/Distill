@@ -97,9 +97,11 @@ def evaluate(
         fmt=sum(checks.valid(name, x, teacher) for x in student) / len(ho),
         teacher_fmt=sum(checks.valid(name, x, teacher) for x in teacher) / len(ho),
     )
-    if name in checks.CODE_TASKS:
-        s.runs_ok = sum(map(checks.parses, student)) / len(ho)
-        s.teacher_runs_ok = sum(map(checks.parses, teacher)) / len(ho)
+    # only where the cloud model's answer parses: other languages can't be checked here
+    ok = [i for i, a in enumerate(teacher) if checks.parses(a)] if name in checks.CODE_TASKS else []
+    if ok:
+        s.runs_ok = sum(checks.parses(student[i]) for i in ok) / len(ok)
+        s.teacher_runs_ok = 1.0
     why = gate(s, cfg.ready)
     samples = [
         {"id": cid, "prompt": t[:300], "teacher": a, "student": x, "model": _model(db, cid)}
