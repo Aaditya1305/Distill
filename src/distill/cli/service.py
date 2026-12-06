@@ -84,6 +84,9 @@ def start(
             out.print(f"[red]{e}[/red]")
         else:
             out.print(f"training scheduled {cfg.train_schedule} ({cfg.train_when.replace('_', ' ')})")
+    else:
+        with contextlib.suppress(RuntimeError):  # one left from an earlier schedule
+            service.uninstall(service.TRAINER)
 
     if not cfg.apps and not yes:
         cfg.apps = ask_apps()

@@ -419,6 +419,21 @@ def test_stop_restores_the_rest_when_one_file_keeps_changing(claude, mocked_star
     assert "localhost" not in codex.read_text()
 
 
+def test_start_on_a_manual_schedule_removes_the_trainer(claude, mocked_start, monkeypatch):
+    from typer.testing import CliRunner
+
+    from distill import config
+    from distill.cli import app
+
+    gone = []
+    monkeypatch.setattr(service, "uninstall", lambda label=service.LABEL: gone.append(label))
+    monkeypatch.setattr(service, "install_trainer", lambda: pytest.fail("scheduled on manual"))
+    config.save(config.Config(capture=["claude-code"], apps=["terminal"], train_schedule="manual"))
+    r = CliRunner().invoke(app, ["start", "--yes"])
+    assert r.exit_code == 0, r.output
+    assert gone == [service.TRAINER]
+
+
 def test_symlinked_profile_stays_a_symlink(tmp_path):
     real = tmp_path / "dotfiles" / "zshrc"
     real.parent.mkdir()

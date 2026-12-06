@@ -49,7 +49,7 @@ def _train(cfg, task, force, auto) -> None:
                 print(f"not training: {why}")
             # test every untested run, including ones a crash or earlier error left behind
             todo = evals.pending(db)
-            if todo and (ok or sched.free(cfg)[0]):
+            if todo and cfg.train_schedule != "manual" and (ok or sched.free(cfg)[0]):
                 for tid in todo:
                     try:
                         evals.evaluate(db, cfg, tid)

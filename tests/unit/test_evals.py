@@ -346,6 +346,18 @@ def test_scheduled_run_skips_tests_while_machine_busy(env, monkeypatch):
     assert r.exit_code == 0, r.output
 
 
+def test_manual_schedule_runs_nothing_on_its_own(env, monkeypatch):
+    from distill import sched
+
+    _, cfg, _, _ = env
+    cfg.train_schedule = "manual"
+    config.save(cfg)
+    monkeypatch.setattr(sched, "free", lambda cfg: (True, ""))  # idle and plugged in
+    monkeypatch.setattr(evals, "evaluate", lambda *a, **k: pytest.fail("tested on a manual schedule"))
+    r = CliRunner().invoke(app, ["train", "--auto"])
+    assert r.exit_code == 0, r.output
+
+
 def code_env(tmp_path, monkeypatch, teacher):
     monkeypatch.setenv("DISTILL_HOME", str(tmp_path / "code"))
     cfg = config.Config(min_examples=1, holdout_fraction=0.5)

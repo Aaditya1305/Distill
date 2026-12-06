@@ -61,6 +61,7 @@ used for testing. The same input always lands on the same side. Adapters are sav
 
 Without a task name it trains every task with at least `min_examples` examples.
 `distill start` also schedules this (`train_schedule`: weekly, nightly or manual).
+On `manual` nothing trains or tests on its own; run `distill train` yourself.
 By default scheduled training only runs when the Mac is idle and plugged in.
 
 On an M-series Mac, training Qwen3 4B (4-bit) on ~120 examples takes about
