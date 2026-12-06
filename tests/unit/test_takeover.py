@@ -305,3 +305,30 @@ def test_export_without_approval_uses_latest_run(env, monkeypatch, tmp_path):
     monkeypatch.setattr(engine, "fuse", lambda repo, adapter, to: done.append(str(adapter)))
     assert R.invoke(app, ["export", "commit-message", "-o", str(tmp_path / "m")]).exit_code == 0
     assert done == ["/a2"]
+
+
+def test_run_allows_answers_as_long_as_the_eval_did(env, monkeypatch):
+    import json
+
+    from distill import evals
+
+    db, tid = env
+    long = "Fix the parser\n\n" + " ".join(["word"] * 700)
+    db.execute(
+        "update captures set response_json = ?", (json.dumps({"content": [{"type": "text", "text": long}]}),)
+    )
+    db.commit()
+    tok = type("T", (), {"encode": lambda s, t, **k: t.split()})()
+    caps = []
+    monkeypatch.setattr(engine, "tokenizer", lambda repo: tok)
+    monkeypatch.setattr(
+        engine, "generate", lambda repo, ad, msgs, n: caps.append(n) or (long if ad else "no")
+    )
+    emb = lambda xs: [[1.0, 0.0] if x == long else [0.0, 1.0] for x in xs]
+    monkeypatch.setattr(evals, "MIN_HOLDOUT", 1)
+    evals.evaluate(db, config.load(), tid, emb=emb, log=lambda s: None)
+    assert R.invoke(app, ["approve", "commit-message"]).exit_code == 0
+    seen = max(caps)
+    caps.clear()
+    assert R.invoke(app, ["run", "commit-message", "diff"]).exit_code == 0
+    assert caps[0] >= seen

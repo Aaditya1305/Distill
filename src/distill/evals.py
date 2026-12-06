@@ -84,7 +84,7 @@ def evaluate(
     repo = run["base_model"]
     tok = tok or engine.tokenizer(repo)
     teacher = [a for _, _, a in ho]
-    cap = min(1024, max(64, 2 * max(len(tok.encode(a, add_special_tokens=False)) for a in teacher)))
+    cap = min(train.MAX_NEW, max(64, 2 * max(len(tok.encode(a, add_special_tokens=False)) for a in teacher)))
     log(f"{task['name']}: testing on {len(ho)} held-out examples")
     student = [gen(repo, run["adapter_path"], train.shorten(t, tok), cap) for _, t, _ in ho]
     base = [gen(repo, None, train.shorten(t, tok), cap) for _, t, _ in ho]

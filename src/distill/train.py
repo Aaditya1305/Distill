@@ -15,6 +15,7 @@ EPOCHS = 3
 SEQ = int(engine.LORA["--max-seq-length"])
 PROMPT_TOKENS = 1536  # the rest of SEQ is left for the answer
 OVERHEAD = 64  # chat template tokens around the messages
+MAX_NEW = 1024  # longest answer eval and `distill run` let the model write
 
 
 def clip(text: str, tok, n: int) -> str:
