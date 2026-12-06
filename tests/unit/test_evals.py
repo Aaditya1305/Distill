@@ -204,6 +204,48 @@ def test_webhook_is_not_kept_in_the_event_log(env):
     assert "hushhush" not in str([tuple(r) for r in rows])
 
 
+def test_samples_skip_captures_deleted_during_the_eval(env):
+    db, cfg, tid, _ = env
+    gone = []
+
+    def gen(repo, adapter, msgs, cap):
+        if not gone:  # retention runs in the proxy while we generate
+            gone.append(
+                db.execute("select min(capture_id) from splits where split = 'holdout'").fetchone()[0]
+            )
+            db.execute("delete from captures where id = ?", gone)
+            db.commit()
+        return "Fix the bug" if adapter else "**Update** the code"
+
+    eid = evals.evaluate(db, cfg, tid, gen=gen, emb=emb, tok=Tok(), log=lambda s: None)
+    samples = json.loads(db.execute("select samples_json from evals where id = ?", (eid,)).fetchone()[0])
+    assert samples and gone[0] not in [s["id"] for s in samples]
+
+
+def test_retention_waits_while_samples_are_written(env, monkeypatch, tmp_path):
+    import sqlite3
+
+    db, cfg, tid, _ = env
+    real, tried = store.exists, []
+
+    def exists(conn, cid):
+        found = real(conn, cid)
+        if not tried:  # the proxy prunes right after we checked
+            other = sqlite3.connect(tmp_path / "distill.db", timeout=0.05)
+            try:
+                other.execute("delete from captures where id = ?", (cid,))
+                other.commit()
+                tried.append("deleted")
+            except sqlite3.OperationalError:
+                tried.append("waited")
+            other.close()
+        return found
+
+    monkeypatch.setattr(store, "exists", exists)
+    evals.evaluate(db, cfg, tid, gen=gen_with("Fix the bug"), emb=emb, tok=Tok(), log=lambda s: None)
+    assert tried == ["waited"]
+
+
 def test_notify_targets(monkeypatch):
     import subprocess
 

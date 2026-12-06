@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from distill import checks, config, engine, notify, tasks, train
+from distill import checks, config, engine, notify, store, tasks, train
 
 MIN_HOLDOUT = 30
 SAMPLES = 5
@@ -103,11 +103,13 @@ def evaluate(
         s.runs_ok = sum(checks.parses(student[i]) for i in ok) / len(ok)
         s.teacher_runs_ok = 1.0
     why = gate(s, cfg.ready)
-    samples = [
-        {"id": cid, "prompt": t[:300], "teacher": a, "student": x, "model": _model(db, cid)}
-        for (cid, t, a), x in list(zip(ho, student, strict=True))[:SAMPLES]
-    ]
     with db:
+        db.execute("begin immediate")  # retention can't delete a capture between this check and the insert
+        samples = [
+            {"id": cid, "prompt": t[:300], "teacher": a, "student": x, "model": _model(db, cid)}
+            for (cid, t, a), x in zip(ho, student, strict=True)
+            if store.exists(db, cid)
+        ][:SAMPLES]
         eid = db.execute(
             "insert into evals (run_id, created_at, match_score, base_match, format_valid, teacher_format,"
             " runs_ok, teacher_runs_ok, n_holdout, passed, reasons, samples_json)"

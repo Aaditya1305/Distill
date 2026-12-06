@@ -497,3 +497,87 @@ def test_runs_from_before_fingerprints_are_retrained_once(env, monkeypatch):
     db.commit()
     assert len(train.auto(db, cfg, **quiet)) == 1
     assert train.auto(db, cfg, **quiet) == []
+
+
+def test_upgrade_wipes_text_older_versions_deleted(tmp_path):
+    p = tmp_path / "old.db"
+    old = sqlite3.connect(p)
+    old.execute(
+        "create table captures (id integer primary key, ts real not null, source text not null, user text,"
+        " session_id text, request_json text not null, response_json text not null, model text,"
+        " tokens_in integer, tokens_out integer, latency_ms integer, task_id integer)"
+    )
+    for i in range(50):
+        old.execute(
+            "insert into captures (ts, source, request_json, response_json) values (1, 't', ?, '{}')",
+            (f"OLDSECRET {i}",),
+        )
+    old.commit()
+    old.execute("delete from captures")
+    old.commit()
+    old.close()
+    assert b"OLDSECRET" in p.read_bytes()
+    idle = store.connect(p)  # the proxy, already running the new version
+    db = store.connect(p)
+    store.prune(db, 30)  # what the proxy does at startup and every hour
+    assert b"OLDSECRET" not in b"".join(f.read_bytes() for f in tmp_path.glob("old.db*"))
+    idle.close()
+
+
+def test_capture_ids_are_never_reused(env):
+    db, _ = env
+    a = cap(db, "Write a commit message for a")
+    db.execute("delete from captures where id = ?", (a,))
+    db.commit()
+    assert cap(db, "Write a commit message for b") != a
+
+
+def test_old_capture_tables_keep_their_rows_and_stop_reusing_ids(tmp_path):
+    p = tmp_path / "old.db"
+    db = store.connect(p)
+    db.executescript(
+        "drop table splits; drop table captures;"
+        "create table captures (id integer primary key, ts real not null, source text not null, user text,"
+        " session_id text, request_json text not null, response_json text not null, model text,"
+        " tokens_in integer, tokens_out integer, latency_ms integer, task_id integer);"
+        "create table splits (capture_id integer primary key references captures(id) on delete cascade,"
+        " task_id integer not null references tasks(id), split text not null);"
+        "insert into tasks (id, key, name, detector, created_at) values (1, 'k', 'n', 'd', 1);"
+        "insert into captures (id, ts, source, request_json, response_json, task_id) values (7, 1, 't', '{}', '{}', 1);"
+        "insert into splits values (7, 1, 'train');"
+    )
+    db.close()
+    db = store.connect(p)
+    assert db.execute("select id from captures").fetchall()[0][0] == 7
+    assert db.execute("select capture_id from splits").fetchall()[0][0] == 7
+    db.execute("delete from captures where id = 7")
+    db.commit()
+    assert db.execute("select count(*) from splits").fetchone()[0] == 0  # cascade still works
+    assert store.add(db, {"source": "t", "request": {}, "response": {}}) == 8
+
+
+def test_pruned_text_is_gone_from_the_files(env, tmp_path):
+    db, _ = env
+    for i in range(50):
+        store.add(db, {"ts": 1, "source": "t", "request": {"q": f"TOPSECRETPLAN {i}"}, "response": {}})
+    store.add(db, {"source": "t", "request": {"q": "fresh"}, "response": {}})
+    other = store.connect()  # the proxy keeps its own connection open
+    store.prune(db, 30)
+    raw = b"".join(f.read_bytes() for f in tmp_path.glob("distill.db*"))
+    other.close()
+    assert b"TOPSECRETPLAN" not in raw and b"fresh" in raw
+
+
+def test_text_held_back_by_a_reader_is_wiped_on_a_later_prune(env, tmp_path):
+    db, _ = env
+    for i in range(50):
+        store.add(db, {"ts": 1, "source": "t", "request": {"q": f"TOPSECRETPLAN {i}"}, "response": {}})
+    reader = store.connect()
+    reader.execute("begin")
+    reader.execute("select count(*) from captures").fetchone()  # holds a snapshot: checkpoint can't finish
+    store.prune(db, 30)
+    reader.rollback()
+    store.prune(db, 30)  # nothing new to delete, but the cleanup is still owed
+    raw = b"".join(f.read_bytes() for f in tmp_path.glob("distill.db*"))
+    reader.close()
+    assert b"TOPSECRETPLAN" not in raw

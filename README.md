@@ -132,7 +132,9 @@ Set `DISTILL_HOME` to keep config and data somewhere other than `~/.distill`.
 
 Secrets are replaced with `<SECRET_n>` before anything is written, using the
 [gitleaks](https://github.com/gitleaks/gitleaks) rule set (MIT). Raw captures
-are deleted after `retention_days` (90 by default).
+are deleted after `retention_days` (90 by default), and deleted text is
+overwritten in the database file, not just unlinked. Per-token `logprobs` in
+responses are never stored.
 
 ## Uninstall
 
