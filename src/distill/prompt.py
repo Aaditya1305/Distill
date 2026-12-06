@@ -57,6 +57,11 @@ def instruction(req: dict) -> str:
     return ""
 
 
+def followup(req: dict) -> bool:
+    """True when the request continues a conversation the model already answered in."""
+    return bool(req.get("previous_response_id")) or any(m.get("role") == "assistant" for m in messages(req))
+
+
 def _blocks(obj) -> list:
     return obj if isinstance(obj, list) else []
 
@@ -84,6 +89,18 @@ def _tool_item(item) -> bool:
     # mcp_call, ... and their *_output results
     t = item.get("type", "") if isinstance(item, dict) else ""
     return t.endswith(("_call", "_call_output"))
+
+
+UNFINISHED = {
+    "max_tokens", "length", "incomplete", "failed", "refusal", "content_filter", "error", "pause_turn",
+}  # fmt: skip
+
+
+def finished(resp: dict) -> bool:
+    """False for an answer that was cut off, refused or failed: not one to learn from."""
+    states = [resp.get("stop_reason"), resp.get("status")]
+    states += [c.get("finish_reason") for c in _blocks(resp.get("choices")) if isinstance(c, dict)]
+    return not UNFINISHED & set(states)
 
 
 def answer(resp: dict) -> str:

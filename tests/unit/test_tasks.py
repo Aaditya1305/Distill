@@ -96,6 +96,25 @@ def test_not_agentic():
     )
 
 
+@pytest.mark.parametrize(
+    "req",
+    [
+        {
+            "messages": [
+                {"role": "user", "content": "Write a commit message"},
+                {"role": "assistant", "content": "fix: x"},
+                {"role": "user", "content": "shorter"},
+            ]
+        },
+        {"input": [{"role": "assistant", "content": "fix: x"}, {"role": "user", "content": "shorter"}]},
+        {"previous_response_id": "resp_1", "input": "shorter"},  # history kept server-side
+    ],
+)
+def test_follow_ups_are_never_trained(req):
+    # the student only sees the last message, so "shorter" alone can't teach it anything
+    assert tasks.route(req, {"content": [{"type": "text", "text": "fix"}]}) == ("complex", tasks.OTHER)
+
+
 def test_holdout_is_stable_and_near_fraction():
     picks = [tasks.holdout(i, 0.15) for i in range(1, 5001)]
     assert picks == [tasks.holdout(i, 0.15) for i in range(1, 5001)]

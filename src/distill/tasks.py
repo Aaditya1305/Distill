@@ -73,7 +73,7 @@ def key(req: dict) -> str:
 
 def route(req: dict, resp: dict) -> tuple[str, str] | None:
     """(task key, name) for agent steps and built-ins; None means cluster it."""
-    if prompt.agentic(req, resp):
+    if prompt.agentic(req, resp) or prompt.followup(req):
         return "complex", OTHER
     if not fixed(req) and (name := detect(req)):
         return f"builtin:{name}", name

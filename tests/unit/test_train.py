@@ -343,3 +343,46 @@ def test_train_command_removes_leftover_training_sets(env):
     (left / "train.jsonl").write_text("{}\n")
     CliRunner().invoke(app, ["train"])
     assert not left.exists()
+
+
+@pytest.mark.parametrize(
+    "resp",
+    [
+        {"content": [{"type": "text", "text": "fix: half"}], "stop_reason": "max_tokens"},
+        {"content": [{"type": "text", "text": "fix: half"}], "stop_reason": "incomplete"},
+        {"content": [{"type": "text", "text": "fix: half"}], "stop_reason": "pause_turn"},
+        {"choices": [{"message": {"content": "fix: half"}, "finish_reason": "length"}]},
+        {"output_text": "fix: half", "status": "incomplete"},
+    ],
+)
+def test_unfinished_answers_are_not_examples(env, resp):
+    db, cfg = env
+    req = {"model": "m", "messages": [{"role": "user", "content": "Write a commit message for x"}]}
+    for _ in range(20):
+        store.add(db, {"source": "t", "request": req, "response": resp})
+    tasks.group(db, cfg.holdout_fraction)
+    t = tid(db, "commit-message")
+    assert train.examples(db, t, "train") == [] and train.examples(db, t, "holdout") == []
+
+
+def test_follow_ups_grouped_by_older_versions_are_not_examples(env):
+    db, cfg = env
+    first = {"model": "m", "messages": [{"role": "user", "content": "Write a commit message for x"}]}
+    for _ in range(20):
+        store.add(
+            db,
+            {"source": "t", "request": first, "response": {"content": [{"type": "text", "text": "fix: x"}]}},
+        )
+    tasks.group(db, cfg.holdout_fraction)
+    t = tid(db, "commit-message")
+    more = {
+        "model": "m",
+        "messages": [
+            *first["messages"],
+            {"role": "assistant", "content": "fix: x"},
+            {"role": "user", "content": "Write a commit message for x, shorter"},
+        ],
+    }
+    db.execute("update captures set request_json = ?", (json.dumps(more),))
+    db.commit()
+    assert train.examples(db, t, "train") == [] and train.examples(db, t, "holdout") == []

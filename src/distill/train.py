@@ -42,8 +42,11 @@ def examples(db: sqlite3.Connection, tid: int, split: str) -> list[tuple[int, st
     )
     parts: dict[str, list] = {"train": [], "holdout": []}
     for cid, rq, rs, sp in rows:
-        text = prompt.instruction(json.loads(rq)).strip()
-        ans = prompt.answer(json.loads(rs)).strip()
+        req, resp = json.loads(rq), json.loads(rs)
+        if not prompt.finished(resp) or prompt.followup(req):
+            continue
+        text = prompt.instruction(req).strip()
+        ans = prompt.answer(resp).strip()
         if text and ans:
             parts[sp].append((cid, text, ans))
     held = {(t, a) for _, t, a in parts["holdout"]}

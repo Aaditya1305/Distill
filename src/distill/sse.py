@@ -50,6 +50,8 @@ def anthropic(evs: list[dict]) -> dict:
             except ValueError:
                 b["input"] = raw
     msg["content"] = [blocks[i] for i in sorted(blocks)]
+    if not any(e.get("type") == "message_stop" for e in evs):
+        msg["stop_reason"] = "incomplete"  # the stream broke off; the text is partial
     return msg
 
 
@@ -91,7 +93,9 @@ def chat(evs: list[dict]) -> dict:
         ch = choices[i]
         if ch["calls"]:
             ch["message"]["tool_calls"] = [ch["calls"][j] for j in sorted(ch["calls"])]
-        out["choices"].append({"index": i, "message": ch["message"], "finish_reason": ch["finish"]})
+        out["choices"].append(
+            {"index": i, "message": ch["message"], "finish_reason": ch["finish"] or "incomplete"}
+        )
     return out
 
 

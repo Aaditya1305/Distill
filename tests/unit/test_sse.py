@@ -27,6 +27,7 @@ def test_anthropic_tool_use():
             "delta": {"type": "input_json_delta", "partial_json": '.py"}'},
         },
         {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 4}},
+        {"type": "message_stop"},
     ]
     msg = sse.assemble(evs)
     assert msg["content"] == [
@@ -81,3 +82,14 @@ def test_chat_choices_kept_apart():
     ]
     got = [c["message"]["content"] for c in sse.assemble(evs)["choices"]]
     assert got == ["a", "bc"]
+
+
+def test_stream_cut_off_before_the_end_is_marked_incomplete():
+    evs = [
+        {"type": "message_start", "message": {"model": "m"}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Fix the"}},
+    ]
+    assert sse.assemble(evs)["stop_reason"] == "incomplete"
+    chat = [{"choices": [{"index": 0, "delta": {"content": "Fix"}}]}]
+    assert sse.assemble(chat)["choices"][0]["finish_reason"] == "incomplete"
