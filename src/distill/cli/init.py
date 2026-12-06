@@ -16,9 +16,7 @@ TOS = (
 
 def download(repo: str) -> str:
     from huggingface_hub import snapshot_download
-    from huggingface_hub.utils import disable_progress_bars
 
-    disable_progress_bars()  # the test tube shows progress instead
     return snapshot_download(repo)
 
 
@@ -69,7 +67,7 @@ def run(
     m = hw.detect()
     out.print(f"  {m.label()}")
     if m.engine is None:
-        out.print("[red]No supported training engine here (need Apple Silicon or an NVIDIA GPU).[/red]")
+        out.print("[red]No supported training engine here (distill needs an Apple Silicon Mac).[/red]")
         raise typer.Exit(1)
     out.print(f"  Training engine: {m.engine}")
 

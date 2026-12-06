@@ -54,3 +54,27 @@ def test_slack_notify_ok(tmp_path):
     p = tmp_path / "c.yaml"
     p.write_text("notify: slack://hooks.slack.com/x\n")
     assert config.load(p).notify.startswith("slack://")
+
+
+def test_old_config_with_retired_keys_still_loads(tmp_path):
+    p = tmp_path / "c.yaml"
+    p.write_text("model: qwen3-4b\nfallback: true\nscrub_secrets: false\n")
+    assert config.load(p).model == "qwen3-4b"
+    assert "fallback" not in config.save(config.load(p), p).read_text()
+
+
+def test_only_mlx_training_is_supported(tmp_path):
+    p = tmp_path / "c.yaml"
+    p.write_text("engine: unsloth\n")
+    with pytest.raises(ValueError, match="engine"):
+        config.load(p)
+
+
+def test_cli_hides_hf_progress_bars_in_a_fresh_process():
+    import subprocess
+    import sys
+
+    code = "import distill.cli; from huggingface_hub.utils import are_progress_bars_disabled as d; print(d())"
+    env = {k: v for k, v in __import__("os").environ.items() if k != "HF_HUB_DISABLE_PROGRESS_BARS"}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
+    assert out.stdout.strip() == "True"

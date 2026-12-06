@@ -29,10 +29,6 @@ def _linux_mem() -> float:
     return 0.0
 
 
-def _has_cuda() -> bool:
-    return shutil.which("nvidia-smi") is not None
-
-
 def detect(where: Path | None = None) -> Machine:
     sysname, arch = platform.system(), platform.machine()
     disk = shutil.disk_usage(where or Path.home()).free / 1024**3
@@ -44,7 +40,7 @@ def detect(where: Path | None = None) -> Machine:
     elif sysname == "Linux":
         chip = platform.processor() or arch
         mem = _linux_mem()
-        engine = "unsloth" if _has_cuda() else None
+        engine = None  # SHORTCUT: MLX only; add a CUDA trainer when Linux users ask
     else:
         chip, mem, engine = arch, 0.0, None
 

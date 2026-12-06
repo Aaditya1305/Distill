@@ -1,3 +1,8 @@
+import os
+
+# before any Hugging Face import: the test tube shows progress instead
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
 import typer
 
 from distill.cli import evals, init, model, service, takeover, tasks, train
@@ -21,4 +26,5 @@ app.add_typer(tasks.app, name="tasks")
 
 
 def main() -> None:
+    os.umask(0o077)  # everything distill writes (db, logs, adapters, config) is private to this user
     app()

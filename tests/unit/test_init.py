@@ -171,19 +171,3 @@ def test_on_hub(monkeypatch):
     assert models.on_hub("me/missing") is False
     assert models.on_hub("bad id") is False
     assert models.on_hub("offline/x") is None
-
-
-def test_download_hides_hf_bars_even_after_a_hub_check(monkeypatch):
-    import huggingface_hub
-    from huggingface_hub.utils import are_progress_bars_disabled, enable_progress_bars
-
-    models.on_hub("bad id")  # imports huggingface_hub first, as the custom-model prompt does
-    seen = []
-    monkeypatch.setattr(
-        huggingface_hub, "snapshot_download", lambda repo: seen.append(are_progress_bars_disabled())
-    )
-    try:
-        init.download("me/model")
-    finally:
-        enable_progress_bars()
-    assert seen == [True]

@@ -4,13 +4,14 @@ from pathlib import Path
 
 import yaml
 
-ENGINES = ("mlx", "unsloth")
+ENGINES = ("mlx",)
 PRECISIONS = ("4bit", "8bit")
 SOURCES = ("claude-code", "codex", "api")
 SCHEDULES = ("weekly", "nightly", "manual")
 JUDGES = ("embeddings",)
 WHEN = ("idle_and_plugged_in", "always")
 APPS = ("terminal", "vscode", "cursor", "jetbrains", "t3")  # where Claude Code / Codex get used
+RETIRED = {"fallback", "scrub_secrets"}  # older configs have these; they never did anything
 
 
 def home() -> Path:
@@ -43,8 +44,6 @@ class Config:
     ready: Ready = field(default_factory=Ready)
     judge: str = "embeddings"
     notify: str = "macos"
-    fallback: bool = True
-    scrub_secrets: bool = True
     retention_days: int = 90
 
     def check(self) -> None:
@@ -75,6 +74,8 @@ class Config:
             bad("holdout_fraction", self.holdout_fraction)
         if self.min_examples < 1:
             bad("min_examples", self.min_examples)
+        if self.retention_days < 1:
+            bad("retention_days", self.retention_days)
         for k, v in asdict(self.ready).items():
             if not 0 <= v <= 1:
                 bad(f"ready.{k}", v)
@@ -82,6 +83,7 @@ class Config:
 
 def _build(cls, raw: dict):
     known = {f.name: f for f in fields(cls)}
+    raw = {k: v for k, v in raw.items() if k not in RETIRED}
     extra = set(raw) - set(known)
     if extra:
         raise ValueError(f"config: unknown keys: {', '.join(sorted(extra))}")
