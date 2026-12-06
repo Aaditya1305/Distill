@@ -1,5 +1,6 @@
 import json
 
+import httpx
 import numpy as np
 import pytest
 from typer.testing import CliRunner
@@ -183,6 +184,24 @@ def test_eval_cli_shows_scores_and_samples(env, monkeypatch):
     assert "teacher" not in r.output and "student" not in r.output
     r = CliRunner().invoke(app, ["status"])
     assert "READY → distill approve" in r.output
+
+
+def test_slack_failure_never_logs_the_webhook(monkeypatch, caplog):
+    def bad(url, **k):
+        return httpx.Response(403, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(notify.httpx, "post", bad)
+    assert not notify.send("slack://hooks.slack.com/services/T0/B0/hushhush", "x")
+    assert "hushhush" not in caplog.text and "403" in caplog.text
+
+
+def test_webhook_is_not_kept_in_the_event_log(env):
+    db, cfg, tid, _ = env
+    cfg.notify = "slack://hooks.slack.com/services/T0/B0/hushhush"
+    evals.evaluate(db, cfg, tid, gen=gen_with("Fix the bug"), emb=emb, tok=Tok(), log=lambda s: None)
+    rows = db.execute("select kind, detail from events").fetchall()
+    assert ("notified", "slack") in [tuple(r) for r in rows]
+    assert "hushhush" not in str([tuple(r) for r in rows])
 
 
 def test_notify_targets(monkeypatch):

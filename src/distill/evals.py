@@ -137,7 +137,7 @@ def after(db, cfg, tid: int, name: str, s: Scores, why: list[str]) -> None:
         return
     if notify.send(cfg.notify, f"{name} is ready ({s.match:.0%} match). Run `distill approve {name}`"):
         with db:
-            event(db, tid, "notified", cfg.notify)
+            event(db, tid, "notified", cfg.notify.split("://")[0])  # never the webhook itself
 
 
 def unsent(db: sqlite3.Connection, tid: int) -> bool:

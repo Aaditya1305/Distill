@@ -20,6 +20,12 @@ def send(target: str, text: str) -> bool:
         else:
             return False
         return True
-    except (subprocess.SubprocessError, OSError, httpx.HTTPError) as e:
+    except httpx.HTTPStatusError as e:  # the message holds the webhook URL, which is the credential
+        log.warning("notification failed: HTTP %s", e.response.status_code)
+        return False
+    except httpx.HTTPError as e:
+        log.warning("notification failed: %s", type(e).__name__)
+        return False
+    except (subprocess.SubprocessError, OSError) as e:
         log.warning("notification failed: %s", e)
         return False

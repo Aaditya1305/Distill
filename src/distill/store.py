@@ -101,6 +101,8 @@ def connect(p: Path | None = None) -> sqlite3.Connection:
     try:
         if "fp" not in {r[1] for r in db.execute("pragma table_info(runs)")}:  # added in 0.1.4
             db.execute("alter table runs add column fp text")
+        # up to 0.1.3 the event log kept the whole Slack webhook URL, which is its credential
+        db.execute("update events set detail = 'slack' where kind = 'notified' and detail like 'slack://%'")
         db.commit()
     except BaseException:
         db.rollback()

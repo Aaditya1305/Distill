@@ -443,6 +443,18 @@ def test_older_splits_never_train_on_a_holdout_input(env):
     assert train.examples(db, t, "holdout") and train.examples(db, t, "train") == []
 
 
+def test_webhooks_logged_by_older_versions_are_removed(tmp_path):
+    p = tmp_path / "old.db"
+    db = store.connect(p)
+    db.execute(
+        "insert into events (ts, kind, detail) values (1, 'notified', 'slack://hooks.slack.com/x/hush')"
+    )
+    db.commit()
+    db.close()
+    db = store.connect(p)
+    assert db.execute("select detail from events").fetchall()[0][0] == "slack"
+
+
 def test_databases_from_older_versions_get_fingerprints(tmp_path):
     p = tmp_path / "old.db"
     old = sqlite3.connect(p)
