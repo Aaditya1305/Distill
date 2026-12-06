@@ -307,6 +307,15 @@ def _unescape(s: str) -> str:
         return s
 
 
+def _drop_logprobs(obj):
+    """Per-token logprobs repeat the answer in pieces too small to scrub; distill never uses them."""
+    if isinstance(obj, dict):
+        return {k: _drop_logprobs(v) for k, v in obj.items() if k not in ("logprobs", "top_logprobs")}
+    if isinstance(obj, list):
+        return [_drop_logprobs(v) for v in obj]
+    return obj
+
+
 class Scrubber:
     """Finds secrets across a whole capture, then replaces them everywhere.
 
@@ -392,6 +401,7 @@ class Scrubber:
     def __call__(self, *objs):
         # JSON nested near the recursion limit, even inside a string, raises RecursionError
         # here; the proxy then drops the capture rather than storing it unscrubbed.
+        objs = [_drop_logprobs(o) for o in objs]
         for o in objs:
             self._collect(o)
         out = [self._sub(o) for o in objs]

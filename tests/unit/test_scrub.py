@@ -159,13 +159,6 @@ def test_encoded_json_edge_cases(obj, bad):
         assert b not in out
 
 
-def test_logprob_tokens_are_not_credentials():
-    resp = {
-        "choices": [{"message": {"content": "Wonderful"}, "logprobs": {"content": [{"token": "Wonderful"}]}}]
-    }
-    assert Scrubber()(resp) == resp
-
-
 def test_short_secret_replaced_only_at_its_own_spot():
     out = Scrubber()('password = "pass"')
     assert out.startswith("password = ") and '"pass"' not in out
@@ -413,3 +406,15 @@ def test_more_code_untouched(code):
 )
 def test_code_with_trailing_comments_untouched(code):
     assert Scrubber()(code) == code
+
+
+def test_token_fragments_cant_rebuild_a_secret():
+    gh = SECRETS["github"]
+    toks = [gh[i : i + 3] for i in range(0, len(gh), 3)]
+    lp = {"content": [{"token": t, "bytes": list(t.encode()), "top_logprobs": [{"token": t}]} for t in toks]}
+    resp = {
+        "choices": [{"message": {"content": f"use {gh}"}, "logprobs": lp}],
+        "output": [{"content": [{"type": "output_text", "text": f"use {gh}", "logprobs": lp["content"]}]}],
+    }
+    out = json.dumps(Scrubber()(resp))
+    assert gh not in out and all(t not in out for t in toks[1:-1])
