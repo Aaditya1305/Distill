@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
+import distill
 from distill import config, store, tasks
 from distill.cli import app
 
@@ -293,3 +294,9 @@ def test_group_in_batches(db, monkeypatch):
     ids = [add(db, anth("Write unit tests for f")) for _ in range(30)]
     assert tasks.group(db, 0.15, fake_embed) == 30
     assert set(names(db)) == set(ids)
+
+
+def test_version_flag():
+    r = CliRunner().invoke(app, ["--version"])
+    assert r.exit_code == 0
+    assert r.output.strip() == f"distill {distill.__version__}"
