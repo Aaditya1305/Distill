@@ -1,9 +1,19 @@
 # distill
 
+[![ci](https://github.com/modelpath-dev/Distill/actions/workflows/ci.yml/badge.svg)](https://github.com/modelpath-dev/Distill/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/modelpath-dev/Distill)](https://github.com/modelpath-dev/Distill/releases)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 Watch the work a big model does for you, train a small local model to copy it on
 tasks you repeat, and switch over once it's good enough.
 
 Everything runs on your machine: captures, training and the model.
+
+A lot of what goes to Claude or GPT every day is the same small job again:
+a commit message, a docstring, a lint fix. A 4B model can learn those from your
+own history. Once it can, the answer costs nothing, works offline, and never
+leaves the laptop. distill does the watching, training and
+testing for you, and only hands a task over when the tests say it's ready.
 
 ## Quick start (Apple Silicon Mac)
 
@@ -155,6 +165,11 @@ rm -rf ~/.distill         # captures, trained adapters, config
 Downloaded base models stay in the Hugging Face cache (`~/.cache/huggingface`).
 A commit hook left behind by `approve --hook` does nothing once distill is gone;
 delete `.git/hooks/prepare-commit-msg` in that repo to remove it.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Ideas for task types and models are
+welcome as issues.
 
 ## License
 
