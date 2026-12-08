@@ -21,6 +21,13 @@ def commit_message(s: str) -> bool:
     return 0 < len(first) <= 72 and not first.startswith(("#", "*", "`", "-"))
 
 
+def pr_description(s: str) -> bool:
+    lines = s.strip().splitlines()
+    if not lines or re.match(r"#{1,6}(?:\s|$)|```|~~~", lines[0]):
+        return False
+    return len(lines) == 1 or not re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", lines[1])
+
+
 def generic(s: str, teacher: list[str]) -> bool:
     """Match the shape of the teacher's answers: JSON keys, one line or not, rough length."""
     s = s.strip()
@@ -40,6 +47,8 @@ def generic(s: str, teacher: list[str]) -> bool:
 def valid(task: str, s: str, teacher: list[str]) -> bool:
     if task == "commit-message":
         return commit_message(s)
+    if task == "pr-description":
+        return pr_description(s)
     return generic(s, teacher)
 
 

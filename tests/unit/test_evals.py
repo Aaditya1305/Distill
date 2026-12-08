@@ -51,6 +51,22 @@ def test_commit_message_format(s, ok):
     assert checks.valid("commit-message", s, []) is ok
 
 
+@pytest.mark.parametrize(
+    ("answer", "ok"),
+    [
+        ("Fix retry handling\n\n## Tests\n- Unit tests pass.", True),
+        ("  \n  #123: Fix retry handling  ", True),
+        ("\n  ", False),
+        ("  ## Summary\nFix retry handling", False),
+        ("Summary\n=======\nFix retry handling", False),
+        ("```markdown\nFix retry handling\n```", False),
+        ("~~~md\nFix retry handling\n~~~", False),
+    ],
+)
+def test_pr_description_format(answer, ok):
+    assert checks.valid("pr-description", answer, [answer]) is ok
+
+
 def test_generic_format_follows_teacher_shape():
     teacher = ['{"title": "Fix login"}', '{"title": "Add tests"}']
     assert checks.valid("cluster-1", '{"title": "Rename util"}', teacher)
