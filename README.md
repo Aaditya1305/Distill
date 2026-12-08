@@ -97,6 +97,8 @@ that wrote it (e.g. `claude-opus-5-5` vs `Qwen3 4B`).
 - **code parses**: for code tasks, how often the trained model's Python parses on
   the examples where the cloud model's answer parsed. Other languages aren't
   checked, so a task with none shows no score here.
+- **median generation time**: elapsed time per answer from the trained local
+  model across the evaluation's holdout set.
 
 A task is ready when it has at least 30 held-out examples, match ≥
 `ready.match_score` (0.5), beats the untrained model, and format ≥

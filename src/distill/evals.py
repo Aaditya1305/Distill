@@ -11,6 +11,8 @@ import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from statistics import median
+from time import perf_counter
 
 import numpy as np
 
@@ -86,7 +88,13 @@ def evaluate(
     teacher = [a for _, _, a in ho]
     cap = min(train.MAX_NEW, max(64, 2 * max(len(tok.encode(a, add_special_tokens=False)) for a in teacher)))
     log(f"{task['name']}: testing on {len(ho)} held-out examples")
-    student = [gen(repo, run["adapter_path"], train.shorten(t, tok), cap) for _, t, _ in ho]
+    student = []
+    generation_times = []
+    for _, text, _ in ho:
+        messages = train.shorten(text, tok)
+        started = perf_counter()
+        student.append(gen(repo, run["adapter_path"], messages, cap))
+        generation_times.append(perf_counter() - started)
     base = [gen(repo, None, train.shorten(t, tok), cap) for _, t, _ in ho]
 
     name = task["key"].removeprefix("builtin:")
@@ -112,11 +120,11 @@ def evaluate(
         ][:SAMPLES]
         eid = db.execute(
             "insert into evals (run_id, created_at, match_score, base_match, format_valid, teacher_format,"
-            " runs_ok, teacher_runs_ok, n_holdout, passed, reasons, samples_json)"
-            " values (?,?,?,?,?,?,?,?,?,?,?,?)",
+            " runs_ok, teacher_runs_ok, n_holdout, passed, reasons, samples_json, generation_median_seconds)"
+            " values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 run["id"], time.time(), s.match, s.base, s.fmt, s.teacher_fmt, s.runs_ok, s.teacher_runs_ok,
-                s.n, not why, json.dumps(why), json.dumps(samples),
+                s.n, not why, json.dumps(why), json.dumps(samples), median(generation_times),
             ),
         ).lastrowid  # fmt: skip
     after(db, cfg, tid, task["name"], s, why)

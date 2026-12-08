@@ -144,6 +144,34 @@ def test_evaluate_ready_notifies_once(env):
     assert kinds == ["ready", "notified", "ready", "notified"]
 
 
+def test_eval_reports_trained_generation_time(env, monkeypatch):
+    db, cfg, tid, _ = env
+    now = 0.0
+
+    def generate(repo, adapter, messages, cap):
+        nonlocal now
+        now += 0.25 if adapter else 3.0
+        return gen_with("Fix the bug")(repo, adapter, messages, cap)
+
+    monkeypatch.setattr(evals, "perf_counter", lambda: now)
+    evals.evaluate(db, cfg, tid, gen=generate, emb=emb, tok=Tok(), log=lambda _: None)
+    assert evals.latest(db, tid)["generation_median_seconds"] == 0.25
+    result = CliRunner().invoke(app, ["eval", "commit-message"])
+    assert result.exit_code == 0, result.output
+    assert "median generation time" in result.output and "0.250 s" in result.output
+
+
+def test_eval_without_recorded_time_remains_readable(env):
+    db, cfg, tid, _ = env
+    evals.evaluate(db, cfg, tid, gen=gen_with("Fix the bug"), emb=emb, tok=Tok(), log=lambda _: None)
+    db.execute("alter table evals drop column generation_median_seconds")
+    db.commit()
+    result = CliRunner().invoke(app, ["eval", "commit-message"])
+    assert result.exit_code == 0, result.output
+    assert "median generation time" not in result.output
+    assert "format valid" in result.output
+
+
 def test_evaluate_not_ready_when_no_better_than_base(env):
     db, cfg, tid, sent = env
     same = lambda repo, adapter, msgs, cap: "Fix the bug"

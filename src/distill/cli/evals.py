@@ -21,6 +21,8 @@ def show(e, big: str, small: str) -> None:
     if e["runs_ok"] is not None:
         t.add_row("code parses", f"{e['runs_ok']:.0%} ({big} {e['teacher_runs_ok']:.0%})")
     t.add_row("held-out examples", str(e["n_holdout"]))
+    if e["generation_median_seconds"] is not None:
+        t.add_row("median generation time", f"{e['generation_median_seconds']:.3f} s")
     out.print(t)
     why = json.loads(e["reasons"])
     out.print("[green]READY[/green]" if e["passed"] else "not ready: " + "; ".join(why))
