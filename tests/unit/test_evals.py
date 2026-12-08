@@ -51,6 +51,24 @@ def test_commit_message_format(s, ok):
     assert checks.valid("commit-message", s, []) is ok
 
 
+@pytest.mark.parametrize(
+    ("answer", "ok"),
+    [
+        ('def f():\n    """Return one."""\n    return 1', True),
+        ('Example:\n```py\nasync def fetch():\n    """Fetch the data."""\n```', True),
+        ('class Record:\n    """Store a record."""', True),
+        ('class Record:\n    def read(self):\n        """Read a record."""', True),
+        ('"""Module docstring only."""\ndef f():\n    pass', False),
+        ('def f():\n    pass\n    """Too late to be a docstring."""', False),
+        ('def f():\n    """   """', False),
+        ('```python\ndef f(:\n    """Invalid Python."""\n```', False),
+        ('"""Docstring without a definition."""', False),
+    ],
+)
+def test_docstring_format(answer, ok):
+    assert checks.valid("docstring", answer, [answer]) is ok
+
+
 def test_generic_format_follows_teacher_shape():
     teacher = ['{"title": "Fix login"}', '{"title": "Add tests"}']
     assert checks.valid("cluster-1", '{"title": "Rename util"}', teacher)
