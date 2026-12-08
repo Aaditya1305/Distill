@@ -172,8 +172,10 @@ delete `.git/hooks/prepare-commit-msg` in that repo to remove it.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Ideas for task types and models are
-welcome as issues.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[good first issues](https://github.com/modelpath-dev/Distill/labels/good%20first%20issue).
+Ideas for task types and models are welcome in
+[Discussions](https://github.com/modelpath-dev/Distill/discussions).
 
 ## License
 
