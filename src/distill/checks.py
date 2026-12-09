@@ -7,6 +7,8 @@ import statistics
 
 CODE_TASKS = {"unit-test", "lint-fix", "docstring"}
 FENCE = re.compile(r"```(?:python|py)?\n(.*?)```", re.DOTALL)
+# a line that starts a new markdown block (list, heading, quote, fence, rule)
+BLOCK = re.compile(r" {0,3}(?:[-*+]\s|\d+[.)]\s|#|>|```|~~~|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)")
 
 
 def _json(s: str):
@@ -25,7 +27,12 @@ def pr_description(s: str) -> bool:
     lines = s.strip().splitlines()
     if not lines or re.match(r"#{1,6}(?:\s|$)|```|~~~", lines[0]):
         return False
-    return len(lines) == 1 or not re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", lines[1])
+    for ln in lines[1:]:
+        if re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", ln):
+            return False
+        if not ln.strip() or BLOCK.match(ln):
+            break
+    return True
 
 
 def generic(s: str, teacher: list[str]) -> bool:
@@ -49,7 +56,24 @@ def valid(task: str, s: str, teacher: list[str]) -> bool:
         return commit_message(s)
     if task == "pr-description":
         return pr_description(s)
+    if task == "docstring":
+        return docstring(s)
     return generic(s, teacher)
+
+
+def docstring(s: str) -> bool:
+    """Look for a docstring on a function, method, or class."""
+    for block in FENCE.findall(s) or [s.strip()]:
+        try:
+            tree = ast.parse(block)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and ast.get_docstring(
+                node
+            ):
+                return True
+    return False
 
 
 def parses(s: str) -> bool:

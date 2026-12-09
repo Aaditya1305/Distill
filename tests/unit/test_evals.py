@@ -1,4 +1,6 @@
 import json
+import sqlite3
+import statistics
 
 import httpx
 import numpy as np
@@ -59,12 +61,33 @@ def test_commit_message_format(s, ok):
         ("\n  ", False),
         ("  ## Summary\nFix retry handling", False),
         ("Summary\n=======\nFix retry handling", False),
+        ("Fix retry handling\nacross requests\n===\n\nTests pass.", False),
+        ("Fix X:\n- item\n---\nTests pass.", True),
+        ("Fix X.\n***\nTests\n-----\nAll pass.", True),
         ("```markdown\nFix retry handling\n```", False),
         ("~~~md\nFix retry handling\n~~~", False),
     ],
 )
 def test_pr_description_format(answer, ok):
     assert checks.valid("pr-description", answer, [answer]) is ok
+
+
+@pytest.mark.parametrize(
+    ("answer", "ok"),
+    [
+        ('def f():\n    """Return one."""\n    return 1', True),
+        ('Example:\n```py\nasync def fetch():\n    """Fetch the data."""\n```', True),
+        ('class Record:\n    """Store a record."""', True),
+        ('class Record:\n    def read(self):\n        """Read a record."""', True),
+        ('"""Module docstring only."""\ndef f():\n    pass', False),
+        ('def f():\n    pass\n    """Too late to be a docstring."""', False),
+        ('def f():\n    """   """', False),
+        ('```python\ndef f(:\n    """Invalid Python."""\n```', False),
+        ('"""Docstring without a definition."""', False),
+    ],
+)
+def test_docstring_format(answer, ok):
+    assert checks.valid("docstring", answer, [answer]) is ok
 
 
 def test_generic_format_follows_teacher_shape():
@@ -160,6 +183,37 @@ def test_evaluate_ready_notifies_once(env):
     assert kinds == ["ready", "notified", "ready", "notified"]
 
 
+def test_evaluate_persists_median_student_generation_time(env, monkeypatch):
+    db, cfg, tid, _sent = env
+    n = len(evals.train.examples(db, tid, "holdout"))
+    ticks = iter(value for i in range(1, n + 1) for value in (float(i), i + i / 1000))
+    monkeypatch.setattr(evals.time, "perf_counter", lambda: next(ticks))
+
+    eid = evals.evaluate(db, cfg, tid, gen=gen_with("Fix the bug"), emb=emb, tok=Tok(), log=lambda s: None)
+
+    row = db.execute("select median_generation_ms from evals where id = ?", (eid,)).fetchone()
+    assert row["median_generation_ms"] == pytest.approx(statistics.median(range(1, n + 1)))
+
+
+def test_connect_adds_median_generation_column_to_existing_database(tmp_path):
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as old_db:
+        old_db.execute(
+            "create table evals (id integer primary key, run_id integer not null, created_at real not null,"
+            " match_score real not null, base_match real not null, format_valid real not null,"
+            " teacher_format real not null, runs_ok real, teacher_runs_ok real, n_holdout integer not null,"
+            " passed integer not null, reasons text not null, samples_json text not null)"
+        )
+
+    db = store.connect(path)
+    try:
+        columns = {row[1] for row in db.execute("pragma table_info(evals)")}
+    finally:
+        db.close()
+
+    assert "median_generation_ms" in columns
+
+
 def test_evaluate_not_ready_when_no_better_than_base(env):
     db, cfg, tid, sent = env
     same = lambda repo, adapter, msgs, cap: "Fix the bug"
@@ -191,6 +245,7 @@ def test_eval_cli_shows_scores_and_samples(env, monkeypatch):
     r = CliRunner().invoke(app, ["eval", "commit-message"])
     assert r.exit_code == 0, r.output
     assert "READY" in r.output and "example 5" in r.output
+    assert "median generation time" in r.output and "ms" in r.output
     assert "claude-opus-5-5  Fix bug" in r.output and "Qwen3 4B  Fix the bug" in r.output
     assert "gpt-6  Fix bug" in r.output  # each answer keeps the model that wrote it
     db.execute("update captures set model = 'claude-sonnet-5-5'")  # newer captures, same saved eval

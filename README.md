@@ -53,9 +53,9 @@ distill status
 ```
 
 Groups what's been captured into task types and shows how many examples each
-has. Common chores (commit messages, PR descriptions, docstrings, unit tests,
-lint fixes, explanations) are detected directly; everything else is clustered by
-a small local embedding model and shows up as `cluster-N` until you name it with
+has. Common chores (commit messages, PR descriptions, changelog entries,
+docstrings, unit tests, lint fixes, explanations) are detected directly.
+A small local embedding model groups the remaining tasks as `cluster-N` until you name one with
 `distill tasks rename cluster-N <name>`. Steps of multi-step agent sessions
 (including server-side tools like web search) and follow-up turns are grouped as
 `other` and never trained on. Answers that were cut off (token limit, a dropped
@@ -91,13 +91,18 @@ that wrote it (e.g. `claude-opus-5-5` vs `Qwen3 4B`).
 - **match**: how close the trained model's answers are to the cloud model's, by
   embedding similarity (local, free). The untrained base model is scored the same
   way and the trained one has to beat it, so a pass means training actually helped.
-- **format**: a commit message needs a subject of 72 characters or fewer.
-  A PR description starts with text outside a code fence or heading.
-  Tasks without a dedicated check follow the shape of the cloud model's answers
-  (for example, the same JSON keys or a single line).
+- **format**: task checks include the length of a commit message's subject,
+  whether a PR description opens with text rather than a heading or code fence,
+  and whether a Python function or class has a docstring. Tasks without a
+  dedicated check follow the cloud model's answer shape (for example, the same
+  JSON keys or a single line).
 - **code parses**: for code tasks, how often the trained model's Python parses on
   the examples where the cloud model's answer parsed. Other languages aren't
   checked, so a task with none shows no score here.
+- **median generation time**: how long the trained model took per held-out answer,
+  in milliseconds. It isn't part of the readiness test. The first answer includes
+  loading the model, and `distill run` and the commit hook load it again each time,
+  so expect them to take longer. Older tests show no time.
 
 A task is ready when it has at least 30 held-out examples, match ≥
 `ready.match_score` (0.5), beats the untrained model, and format ≥
