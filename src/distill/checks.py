@@ -40,7 +40,24 @@ def generic(s: str, teacher: list[str]) -> bool:
 def valid(task: str, s: str, teacher: list[str]) -> bool:
     if task == "commit-message":
         return commit_message(s)
+    if task == "docstring":
+        return docstring(s)
     return generic(s, teacher)
+
+
+def docstring(s: str) -> bool:
+    """Look for a docstring on a function, method, or class."""
+    for block in FENCE.findall(s) or [s.strip()]:
+        try:
+            tree = ast.parse(block)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and ast.get_docstring(
+                node
+            ):
+                return True
+    return False
 
 
 def parses(s: str) -> bool:
