@@ -1,4 +1,5 @@
 import json
+import subprocess
 
 import pytest
 
@@ -113,6 +114,70 @@ def test_jobs_use_brews_opt_link(monkeypatch):
     assert service.python() == "/opt/homebrew/opt/distill/libexec/bin/python"
     monkeypatch.setattr(service.sys, "executable", "/Users/me/.venv/bin/python")
     assert service.python() == "/Users/me/.venv/bin/python"
+
+
+def test_systemd_installs_restarts_and_removes_user_unit(tmp_path, monkeypatch):
+    monkeypatch.setattr(service.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(service.sys, "executable", "/opt/100% Distill/bin/python")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("DISTILL_HOME", str(tmp_path / "capture % data"))
+    commands = []
+
+    def run(args, **kwargs):
+        commands.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(service.subprocess, "run", run)
+    path = service.install(7777)
+    contents = path.read_text()
+    assert path == tmp_path / "config/systemd/user/dev.distill.proxy.service"
+    assert 'ExecStart=:"/opt/100%% Distill/bin/python" -m distill proxy --port 7777\n' in contents
+    assert "Environment=" + json.dumps(f"DISTILL_HOME={tmp_path / 'capture %% data'}") in contents
+    assert "WantedBy=default.target" in contents
+    assert service.install(8888) == path
+    assert "--port 8888" in path.read_text()
+    service.uninstall()
+    service.uninstall()  # already absent
+    assert not path.exists()
+    install = [
+        ["systemctl", "--user", "show-environment"],
+        ["systemctl", "--user", "daemon-reload"],
+        ["systemctl", "--user", "enable", service.SYSTEMD_UNIT],
+        ["systemctl", "--user", "restart", service.SYSTEMD_UNIT],
+    ]
+    assert commands == install * 2 + [
+        ["systemctl", "--user", "disable", "--now", service.SYSTEMD_UNIT],
+        ["systemctl", "--user", "daemon-reload"],
+    ]
+
+
+def test_systemd_keeps_custom_unit(tmp_path, monkeypatch):
+    monkeypatch.setattr(service.platform, "system", lambda: "Linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(service, "_systemctl", lambda *_: None)
+    path = service._systemd_path()
+    path.parent.mkdir(parents=True)
+    path.write_text("[Service]\nExecStart=/usr/bin/custom\n")
+    with pytest.raises(RuntimeError, match="already exists"):
+        service.install(7777)
+    with pytest.raises(RuntimeError, match="already exists"):
+        service.uninstall()
+    assert path.read_text() == "[Service]\nExecStart=/usr/bin/custom\n"
+
+
+def test_linux_start_runs_capture_without_scheduling_training(monkeypatch, capsys):
+    from distill import config
+    from distill.cli import service as cli
+
+    monkeypatch.setattr(service.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(config, "load", lambda: config.Config(capture=[], proxy_port=8888))
+    ports = []
+    monkeypatch.setattr(service, "install", ports.append)
+    monkeypatch.setattr(cli, "wait_up", lambda port: port == 8888)
+    monkeypatch.setattr(service, "install_trainer", lambda: pytest.fail("trainer started on Linux"))
+    cli.start(foreground=False, yes=True)
+    assert ports == [8888]
+    assert "capture proxy running on http://localhost:8888" in capsys.readouterr().out
 
 
 @pytest.fixture
