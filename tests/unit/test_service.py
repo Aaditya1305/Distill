@@ -336,6 +336,13 @@ def test_start_asks_apps_for_old_configs_and_stop_cleans_old_shell_line(claude, 
     assert "ANTHROPIC_BASE_URL" not in rc.read_text()
 
 
+@pytest.fixture
+def launchd(monkeypatch):
+    monkeypatch.setattr(service.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(service.os, "getuid", lambda: 1000, raising=False)
+
+
+@pytest.mark.usefixtures("launchd")
 def test_reload_waits_for_the_old_job_to_exit(tmp_path, monkeypatch):
     import subprocess
 
@@ -360,6 +367,7 @@ def test_reload_waits_for_the_old_job_to_exit(tmp_path, monkeypatch):
     assert calls == ["bootout", "print", "print", "print", "bootstrap"]
 
 
+@pytest.mark.usefixtures("launchd")
 def test_failed_load_is_a_clear_error(tmp_path, monkeypatch):
     import subprocess
 
@@ -375,6 +383,7 @@ def test_failed_load_is_a_clear_error(tmp_path, monkeypatch):
         service.install(7777)
 
 
+@pytest.mark.usefixtures("launchd")
 def test_never_loads_over_a_job_that_wont_exit(tmp_path, monkeypatch):
     import subprocess
 
@@ -395,6 +404,7 @@ def test_never_loads_over_a_job_that_wont_exit(tmp_path, monkeypatch):
     assert "bootstrap" not in calls
 
 
+@pytest.mark.usefixtures("launchd")
 def test_hung_launchctl_is_an_error(monkeypatch):
     import subprocess
 
